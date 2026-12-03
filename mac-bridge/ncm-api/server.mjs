@@ -29,6 +29,7 @@ function normalizeAlbum(raw) {
     artist: String(artistName),
     picUrl: String(item.picUrl || ''),
     trackCount: Number(item.size || item.trackCount || 0),
+    publishTime: Number(item.publishTime || 0),
   };
 }
 
@@ -86,14 +87,6 @@ async function handleRequest(req, res) {
     const limit = Number(url.searchParams.get('limit') || 30);
     const r = await api.album_sublist({ limit, offset: 0, cookie });
     const rows = Array.isArray(r.body?.data) ? r.body.data : [];
-    return sendJson(res, 200, { albums: rows.map(normalizeAlbum).filter((a) => a.id) });
-  }
-
-  if (pathname === '/recent') {
-    if (!cookie) return sendJson(res, 401, { error: 'Login required for record_recent_album' });
-    const limit = Number(url.searchParams.get('limit') || 20);
-    const r = await api.record_recent_album({ limit, cookie });
-    const rows = Array.isArray(r.body?.data?.list) ? r.body.data.list : [];
     return sendJson(res, 200, { albums: rows.map(normalizeAlbum).filter((a) => a.id) });
   }
 

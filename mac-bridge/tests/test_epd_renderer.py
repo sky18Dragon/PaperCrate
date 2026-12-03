@@ -81,7 +81,7 @@ def test_render_card_crisp_gray4_and_vector_badge():
     for playing in (False, True):
         model = RenderModel(
             shelf_label="私人唱片架",
-            mode_label="ALBUM STREAM",
+            mode_label="",
             album_name="失忆年代：被遗忘的一把手术刀",
             track_title="茶馆",
             artist="梁翘柏",
@@ -90,12 +90,41 @@ def test_render_card_crisp_gray4_and_vector_badge():
             album_count=14,
             track_index=0,
             track_count=11,
+            publish_time=1262275200000,
+            battery_pct=86,
+            ext_power=True,
         )
         img = render_card_image(model, orient="landscape", fmt="gray4")
         levels = set(img.getdata())
         assert levels.issubset({0, 85, 170, 255})
         assert 0 in levels and 255 in levels
-        # Badge rectangle interior (x=454..468, y=278..294) must have both black fill and crisp white icon
-        badge_crop = img.crop((450, 274, 472, 298))
+        # Top-right landscape status badge (x=456..540, y=20..50) has both black and white pixels
+        badge_crop = img.crop((456, 20, 540, 50))
         badge_vals = set(badge_crop.getdata())
         assert 0 in badge_vals and 255 in badge_vals
+
+
+def test_render_portrait_record_sleeve_gray4_and_mono():
+    model = RenderModel(
+        album_name="Jay",
+        track_title="可爱女人",
+        artist="周杰伦",
+        playing=True,
+        album_index=0,
+        album_count=14,
+        track_index=0,
+        track_count=10,
+        publish_time=973526400000,
+        battery_pct=86,
+        ext_power=False,
+    )
+    img_g = render_card_image(model, orient="portrait", fmt="gray4")
+    assert img_g.size == (480, 800)
+    assert set(img_g.getdata()).issubset({0, 85, 170, 255})
+    # Bottom TRMNL status bar (y=752..800) must be solid black with white text/battery
+    bar_vals = set(img_g.crop((0, 752, 480, 800)).getdata())
+    assert bar_vals == {0, 255}
+
+    img_m = render_card_image(model, orient="portrait", fmt="mono")
+    assert img_m.size == (480, 800)
+    assert set(img_m.getdata()).issubset({0, 255})

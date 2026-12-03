@@ -185,7 +185,7 @@ def create_app(controller: PaperCrateController | None = None, enable_background
         <button onclick="cmd('play')">播放</button>
         <button onclick="cmd('pause')">暂停</button>
         <button onclick="cmd('next_track')">下一曲</button>
-        <button class="sec" onclick="cmd('switch_shelf')">切换唱片架/近期</button>
+        <button class="sec" onclick="toggleOrient()">横屏/竖屏预览</button>
         <button class="sec" onclick="refreshShelf()">刷新专辑库</button>
         <button class="sec" onclick="startQr()">网易云扫码登录</button>
       </div>
@@ -197,29 +197,34 @@ def create_app(controller: PaperCrateController | None = None, enable_background
     </div>
   </div>
   <div class="card" style="margin-top:20px;">
-    <strong>私人唱片架 / 近期聆听</strong>
+    <strong>私人唱片架</strong>
     <div id="shelfList" style="margin-top:10px;"></div>
   </div>
 <script>
+let previewOrient = 'landscape';
+function toggleOrient() {
+  previewOrient = previewOrient === 'landscape' ? 'portrait' : 'landscape';
+  refreshUi();
+}
 async function refreshUi() {
   const h = await fetch('/api/health').then(r => r.json());
   const st = h.state;
   document.getElementById('status').innerHTML =
     `<div><b>Mac 局域网 IP:</b> <code>${h.lan_ip}:${h.port}</code> | <b>模式:</b> ${st.mode} | <b>状态:</b> ${st.playing ? '▶ 播放中' : '❚❚ 已暂停'} | <b>授权:</b> ${h.auth ? '已登录' : '未登录(公开示例)'}</div>` +
     `<div style="margin-top:6px;"><b>当前:</b> ${st.track_title || '-'} — ${st.artist || '-'} 《${st.album_name || '-'}》</div>`;
-  document.getElementById('preview').src = `/api/preview.png?orient=landscape&fmt=gray4&t=${Date.now()}`;
-  const shelf = await fetch(`/api/shelf?kind=${st.shelf}`).then(r => r.json());
+  document.getElementById('preview').src = `/api/preview.png?orient=${previewOrient}&fmt=gray4&t=${Date.now()}`;
+  const shelf = await fetch('/api/shelf?kind=crate').then(r => r.json());
   document.getElementById('shelfList').innerHTML = shelf.albums.map(a =>
     `<div class="album"><span>[${a.index+1}] <b>${a.name}</b> — ${a.artist}</span>` +
-    `<button class="sec" onclick="playAlbum('${st.shelf}', ${a.index})">播整张</button></div>`
+    `<button class="sec" onclick="playAlbum(${a.index})">播整张</button></div>`
   ).join('') || '<i>暂无专辑</i>';
 }
 async function cmd(action) {
   await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action})});
   setTimeout(refreshUi, 350);
 }
-async function playAlbum(shelf, album_index) {
-  await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select_album', shelf, album_index})});
+async function playAlbum(album_index) {
+  await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select_album', shelf:'crate', album_index})});
   setTimeout(refreshUi, 500);
 }
 async function refreshShelf() {
@@ -257,7 +262,6 @@ setInterval(refreshUi, 4000);
             "mode": st["mode"],
             "auth": ctrl.has_auth,
             "crate_count": len(ctrl.shelves["crate"]),
-            "recent_count": len(ctrl.shelves["recent"]),
             "state": st,
         }
 
@@ -284,7 +288,7 @@ setInterval(refreshUi, 4000);
         return {"ok": True, "counts": ctrl.refresh_shelves()}
 
     @app.get("/api/shelf")
-    def shelf_list(kind: str = Query("crate", pattern="^(crate|recent)$")):
+    def shelf_list(kind: str = Query("crate", pattern="^crate$")):
         return {"kind": kind, "albums": ctrl.get_shelf(kind)}
 
     @app.post("/api/cmd")
@@ -310,7 +314,7 @@ setInterval(refreshUi, 4000);
         fmt: str = Query("mono", pattern="^(mono|gray4)$"),
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
     ):
-        if kind not in ("crate", "recent"):
+        if kind != "crate":
             raise HTTPException(status_code=400, detail="Invalid shelf kind")
         raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient, shelf_kind=kind, index=index)
         return Response(

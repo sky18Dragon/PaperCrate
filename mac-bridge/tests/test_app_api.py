@@ -11,26 +11,21 @@ from papercrate.media_mirror import MirrorSnapshot
 class FakeNcm:
     def get_crate(self, cookie, limit=30):
         return [
-            AlbumEntry(id="18918", name="Jay", artist="周杰伦", pic_url="", track_count=2),
-            AlbumEntry(id="18907", name="范特西", artist="周杰伦", pic_url="", track_count=2),
-        ]
-
-    def get_recent(self, cookie, limit=20):
-        return [
-            AlbumEntry(id="999", name="给阿嬷的情书", artist="玩具船长", pic_url="", track_count=1),
+            AlbumEntry(id="18918", name="Jay", artist="周杰伦", pic_url="", track_count=2, publish_time=973526400000),
+            AlbumEntry(id="18907", name="范特西", artist="周杰伦", pic_url="", track_count=2, publish_time=1000483200000),
         ]
 
     def get_album(self, album_id, cookie=None):
         if album_id == "18918":
             return (
-                AlbumEntry(id="18918", name="Jay", artist="周杰伦", pic_url="", track_count=2),
+                AlbumEntry(id="18918", name="Jay", artist="周杰伦", pic_url="", track_count=2, publish_time=973526400000),
                 [
                     TrackItem(id="186145", name="可爱女人", artist="周杰伦", duration_ms=239000),
                     TrackItem(id="186146", name="完美主义", artist="周杰伦", duration_ms=244000),
                 ],
             )
         return (
-            AlbumEntry(id=album_id, name="范特西", artist="周杰伦", pic_url="", track_count=1),
+            AlbumEntry(id=album_id, name="范特西", artist="周杰伦", pic_url="", track_count=1, publish_time=1000483200000),
             [TrackItem(id="1001", name="简单爱", artist="周杰伦", duration_ms=270000)],
         )
 
@@ -51,11 +46,13 @@ class FakeMirror:
 class FakePlayer:
     def __init__(self):
         self.tracks = []
+        self.track_index = 0
         self.playing = False
         self.stopped = 0
 
     def start_album(self, tracks, start_index=0):
         self.tracks = list(tracks)
+        self.track_index = start_index
         self.playing = True
         return True
 
@@ -68,9 +65,17 @@ class FakePlayer:
         return True
 
     def next_track(self):
+        if not self.tracks:
+            return False
+        self.track_index = (self.track_index + 1) % len(self.tracks)
+        self.playing = True
         return True
 
     def prev_track(self):
+        if not self.tracks:
+            return False
+        self.track_index = (self.track_index - 1) % len(self.tracks)
+        self.playing = True
         return True
 
     def stop(self):
@@ -95,11 +100,12 @@ def test_http_endpoints_and_binary_frames(tmp_path):
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
     assert r_health.json()["crate_count"] == 2
-    assert r_health.json()["recent_count"] == 1
+    assert r_health.json()["state"]["publish_time"] == 973526400000
 
     r_crate = client.get("/api/shelf?kind=crate")
     assert r_crate.status_code == 200
     assert r_crate.json()["albums"][0]["name"] == "Jay"
+    assert r_crate.json()["albums"][0]["publish_time"] == 973526400000
 
     r_mono = client.get("/api/frame/current?fmt=mono&orient=landscape")
     assert r_mono.status_code == 200
@@ -135,9 +141,20 @@ def test_ws_commands_and_dual_mode_arbitration(tmp_path):
         assert st["playing"] is True
         assert player.playing is True
 
+        ws.send_json({"action": "next_track"})
+        st = ws.receive_json()
+        assert st["track_index"] == 1
+        assert st["track_title"] == "完美主义"
+
+        ws.send_json({"action": "prev_track"})
+        st = ws.receive_json()
+        assert st["track_index"] == 0
+        assert st["track_title"] == "可爱女人"
+
+        # switch_shelf is a no-op now (single personal crate)
         ws.send_json({"action": "switch_shelf"})
         st = ws.receive_json()
-        assert st["shelf"] == "recent"
+        assert st["shelf"] == "crate"
 
     # External NetEaseMusic playback must stop AlbumPlayer and switch to netease_mirror
     mirror.snapshot = MirrorSnapshot(

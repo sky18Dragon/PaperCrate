@@ -23,6 +23,7 @@ class AlbumEntry:
     artist: str
     pic_url: str
     track_count: int = 0
+    publish_time: int = 0
 
 
 @dataclass
@@ -30,7 +31,7 @@ class PlaybackState:
     type: str = "state"
     mode: str = "idle"          # "album_player" | "netease_mirror" | "idle"
     playing: bool = False
-    shelf: str = "crate"        # "crate" | "recent"
+    shelf: str = "crate"
     album_index: int = 0
     album_count: int = 0
     album_id: str = ""
@@ -39,6 +40,7 @@ class PlaybackState:
     artist: str = ""
     track_index: int = 0
     track_count: int = 0
+    publish_time: int = 0
     cover_hash: str = ""
     frame_ver: int = 1
 
@@ -88,21 +90,7 @@ class NcmClient:
                     artist=a["artist"],
                     pic_url=a.get("picUrl", ""),
                     track_count=int(a.get("trackCount", 0)),
-                )
-                for a in r.json().get("albums", [])
-            ]
-
-    def get_recent(self, cookie: str, limit: int = 20) -> list[AlbumEntry]:
-        with httpx.Client(timeout=12.0) as c:
-            r = c.get(f"{self.base_url}/recent", params={"limit": limit}, headers=self._headers(cookie))
-            r.raise_for_status()
-            return [
-                AlbumEntry(
-                    id=a["id"],
-                    name=a["name"],
-                    artist=a["artist"],
-                    pic_url=a.get("picUrl", ""),
-                    track_count=int(a.get("trackCount", 0)),
+                    publish_time=int(a.get("publishTime", 0)),
                 )
                 for a in r.json().get("albums", [])
             ]
@@ -119,6 +107,7 @@ class NcmClient:
                 artist=a["artist"],
                 pic_url=a.get("picUrl", ""),
                 track_count=int(a.get("trackCount", 0)),
+                publish_time=int(a.get("publishTime", 0)),
             )
             tracks = [
                 TrackItem(
@@ -158,7 +147,7 @@ class PaperCrateController:
         self._lock = threading.RLock()
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
 
-        self.shelves: dict[str, list[AlbumEntry]] = {"crate": [], "recent": []}
+        self.shelves: dict[str, list[AlbumEntry]] = {"crate": []}
         self.state = PlaybackState()
         self._current_cover: bytes | None = None
         self._loaded_album_id: str = ""
@@ -233,16 +222,11 @@ class PaperCrateController:
 
     def refresh_shelves(self) -> dict[str, int]:
         crate: list[AlbumEntry] = []
-        recent: list[AlbumEntry] = []
         if self._cookie:
             try:
                 crate = self.ncm.get_crate(self._cookie)
             except Exception:
                 crate = []
-            try:
-                recent = self.ncm.get_recent(self._cookie)
-            except Exception:
-                recent = []
 
         if not crate:
             for aid in DEFAULT_FALLBACK_ALBUM_IDS:
@@ -252,28 +236,37 @@ class PaperCrateController:
                 except Exception:
                     continue
 
+        if crate and crate[0].publish_time == 0:
+            try:
+                full_first, tracks = self.ncm.get_album(crate[0].id, self._cookie)
+                crate[0].publish_time = full_first.publish_time
+                if full_first.track_count or tracks:
+                    crate[0].track_count = full_first.track_count or len(tracks)
+            except Exception:
+                pass
+
         with self._lock:
             self.shelves["crate"] = crate
-            self.shelves["recent"] = recent
-            active_list = self.shelves.get(self.state.shelf, crate)
-            self.state.album_count = len(active_list)
-            if self.state.mode == "idle" and active_list and not self.state.album_id:
-                first = active_list[0]
+            self.state.shelf = "crate"
+            self.state.album_count = len(crate)
+            if self.state.mode == "idle" and crate and not self.state.album_id:
+                first = crate[0]
                 self.state.album_index = 0
                 self.state.album_id = first.id
                 self.state.album_name = first.name
                 self.state.artist = first.artist
                 self.state.track_title = first.name
                 self.state.track_count = first.track_count
+                self.state.publish_time = first.publish_time
                 self._current_cover = self._fetch_cover_bytes(first)
                 self.state.cover_hash = self._hash_bytes(self._current_cover)
                 self.state.frame_ver += 1
         self._emit_state()
-        return {"crate": len(crate), "recent": len(recent)}
+        return {"crate": len(crate)}
 
-    def get_shelf(self, kind: str) -> list[dict[str, Any]]:
+    def get_shelf(self, kind: str = "crate") -> list[dict[str, Any]]:
         with self._lock:
-            items = self.shelves.get(kind, [])
+            items = self.shelves.get("crate", [])
             return [
                 {
                     "index": i,
@@ -281,10 +274,22 @@ class PaperCrateController:
                     "name": a.name,
                     "artist": a.artist,
                     "track_count": a.track_count,
+                    "publish_time": a.publish_time,
                     "cover_hash": self._hash_bytes(a.pic_url.encode("utf-8")) if a.pic_url else "",
                 }
                 for i, a in enumerate(items)
             ]
+
+    def _sync_player_track_locked(self) -> None:
+        tracks = self.player.tracks
+        idx = self.player.track_index
+        self.state.track_index = idx
+        self.state.track_count = len(tracks)
+        self.state.playing = True
+        if 0 <= idx < len(tracks):
+            self.state.track_title = tracks[idx].name
+            self.state.artist = tracks[idx].artist
+        self.state.frame_ver += 1
 
     def _on_player_track_change(self, track_idx: int, playing: bool) -> None:
         with self._lock:
@@ -301,7 +306,7 @@ class PaperCrateController:
 
     def select_album(self, shelf: str, index: int, autoplay: bool = True) -> dict[str, Any]:
         with self._lock:
-            items = self.shelves.get(shelf) or self.shelves["crate"]
+            items = self.shelves.get("crate", [])
             if not items:
                 return self.get_state_dict()
             idx = index % len(items)
@@ -312,6 +317,7 @@ class PaperCrateController:
         except Exception:
             full_album, tracks = album, []
 
+        pub_time = full_album.publish_time or album.publish_time
         cover = self._fetch_cover_bytes(full_album)
         if autoplay:
             # Pause desktop NetEase client if currently playing externally
@@ -326,14 +332,20 @@ class PaperCrateController:
             loaded_id = ""
 
         with self._lock:
+            if idx < len(self.shelves["crate"]):
+                if pub_time:
+                    self.shelves["crate"][idx].publish_time = pub_time
+                if tracks:
+                    self.shelves["crate"][idx].track_count = len(tracks)
             self.state.mode = "album_player"
-            self.state.shelf = shelf if shelf in self.shelves else "crate"
+            self.state.shelf = "crate"
             self.state.album_index = idx
-            self.state.album_count = len(self.shelves.get(self.state.shelf, []))
+            self.state.album_count = len(self.shelves["crate"])
             self.state.album_id = full_album.id
             self.state.album_name = full_album.name
             self.state.track_index = 0
             self.state.track_count = len(tracks)
+            self.state.publish_time = pub_time
             self.state.track_title = tracks[0].name if tracks else full_album.name
             self.state.artist = tracks[0].artist if tracks else full_album.artist
             self.state.playing = started
@@ -390,46 +402,22 @@ class PaperCrateController:
         action = str(cmd.get("action") or "")
         if "posture" in cmd or "battery_pct" in cmd or "ext_pwr" in cmd:
             with self._lock:
+                had_batt = self._device_telemetry.get("battery_pct") is not None
                 self._device_telemetry = {
                     "posture": cmd.get("posture"),
                     "battery_pct": cmd.get("battery_pct"),
                     "ext_pwr": cmd.get("ext_pwr"),
                 }
+                if not had_batt and cmd.get("battery_pct") is not None:
+                    self.state.frame_ver += 1
 
-        if action == "heartbeat":
+        if action in ("heartbeat", "switch_shelf"):
             return self.get_state_dict()
 
         if action == "select_album":
-            shelf = str(cmd.get("shelf") or self.state.shelf)
             index = int(cmd.get("album_index", 0))
             autoplay = cmd.get("posture") != "portrait"
-            return self.select_album(shelf, index, autoplay=autoplay)
-
-        if action == "switch_shelf":
-            if self.state.mode == "album_player":
-                self.player.stop()
-            with self._lock:
-                new_shelf = "recent" if self.state.shelf == "crate" else "crate"
-                items = self.shelves.get(new_shelf, [])
-                self.state.shelf = new_shelf
-                self.state.album_index = 0
-                self.state.album_count = len(items)
-                if self.state.mode == "album_player":
-                    self.state.playing = False
-                    self._loaded_album_id = ""
-                if items and self.state.mode != "netease_mirror":
-                    a = items[0]
-                    self.state.album_id = a.id
-                    self.state.album_name = a.name
-                    self.state.artist = a.artist
-                    self.state.track_title = a.name
-                    self.state.track_index = 0
-                    self.state.track_count = a.track_count
-                    self._current_cover = self._fetch_cover_bytes(a)
-                    self.state.cover_hash = self._hash_bytes(self._current_cover)
-                self.state.frame_ver += 1
-            self._emit_state()
-            return self.get_state_dict()
+            return self.select_album("crate", index, autoplay=autoplay)
 
         if action in ("play", "pause", "next_track", "prev_track"):
             mode = self.state.mode
@@ -445,12 +433,10 @@ class PaperCrateController:
                 return self.get_state_dict()
 
             if action == "play":
-                target_shelf = str(cmd.get("shelf") or self.state.shelf)
                 raw_index = cmd.get("album_index")
                 target_index = int(raw_index) if raw_index is not None else self.state.album_index
                 if (
                     mode == "album_player"
-                    and target_shelf == self.state.shelf
                     and target_index == self.state.album_index
                     and self._loaded_album_id == self.state.album_id
                     and self._loaded_album_id
@@ -461,7 +447,7 @@ class PaperCrateController:
                             self.state.frame_ver += 1
                         self._emit_state()
                         return self.get_state_dict()
-                return self.select_album(target_shelf, target_index, autoplay=True)
+                return self.select_album("crate", target_index, autoplay=True)
 
             if mode == "album_player":
                 if action == "pause":
@@ -470,24 +456,35 @@ class PaperCrateController:
                         self.state.playing = False
                         self.state.frame_ver += 1
                 elif action == "next_track":
-                    self.player.next_track()
+                    if self.player.next_track():
+                        with self._lock:
+                            self._sync_player_track_locked()
                 elif action == "prev_track":
-                    self.player.prev_track()
+                    if self.player.prev_track():
+                        with self._lock:
+                            self._sync_player_track_locked()
                 self._emit_state()
                 return self.get_state_dict()
+
+            if action in ("next_track", "prev_track") and self.shelves.get("crate"):
+                return self.select_album("crate", self.state.album_index, autoplay=True)
 
         return self.get_state_dict()
 
     def build_render_model(self, shelf_kind: str | None = None, index: int | None = None) -> RenderModel:
         with self._lock:
+            raw_batt = self._device_telemetry.get("battery_pct")
+            batt_pct = int(raw_batt) if raw_batt is not None else None
+            ext_pwr = bool(self._device_telemetry.get("ext_pwr", False))
+
             if shelf_kind is not None and index is not None:
-                items = self.shelves.get(shelf_kind, [])
+                items = self.shelves.get("crate", [])
                 if items:
                     idx = index % len(items)
                     album = items[idx]
                     cover = self._fetch_cover_bytes(album)
                     return RenderModel(
-                        shelf_label="私人唱片架" if shelf_kind == "crate" else "近期聆听",
+                        shelf_label="私人唱片架",
                         mode_label="SHELF PREVIEW",
                         album_name=album.name,
                         track_title=album.name,
@@ -495,17 +492,16 @@ class PaperCrateController:
                         playing=False,
                         album_index=idx,
                         album_count=len(items),
+                        track_count=album.track_count,
+                        publish_time=album.publish_time,
+                        battery_pct=batt_pct,
+                        ext_power=ext_pwr,
                         cover_bytes=cover,
                     )
 
-            shelf_lbl = "私人唱片架" if self.state.shelf == "crate" else "近期聆听"
-            mode_lbl = {
-                "album_player": "ALBUM STREAM",
-                "netease_mirror": "NETEASE SYNC",
-            }.get(self.state.mode, "READY")
             return RenderModel(
-                shelf_label=shelf_lbl,
-                mode_label=mode_lbl,
+                shelf_label="私人唱片架",
+                mode_label="",
                 album_name=self.state.album_name or "PaperCrate",
                 track_title=self.state.track_title or self.state.album_name or "Ready",
                 artist=self.state.artist or "NetEase Cloud Music",
@@ -514,6 +510,9 @@ class PaperCrateController:
                 album_count=max(1, self.state.album_count),
                 track_index=self.state.track_index,
                 track_count=self.state.track_count,
+                publish_time=self.state.publish_time,
+                battery_pct=batt_pct,
+                ext_power=ext_pwr,
                 cover_bytes=self._current_cover,
             )
 

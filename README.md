@@ -1,21 +1,49 @@
 # PaperCrate
 
-An e-ink desktop music frame and personal record shelf for **Seeed Studio reTerminal Sticky**, synced over Wi-Fi with **NetEase Cloud Music** on macOS.
+**English** | [简体中文](README.zh_CN.md)
 
-## Features
+An e-ink desktop music frame and personal record shelf for **Seeed Studio reTerminal Sticky** (`3.97" SSD1677`), synced over Wi-Fi with **NetEase Cloud Music** on macOS.
 
-- **Posture-Driven Playback**:
-  - **Landscape (wooden stand)** -> Auto-play selected album (`ALBUM STREAM`) or resume NetEase mirror.
-  - **Portrait** -> Pause playback and switch to crisp `480×800` vertical layout.
-  - **Flat (face up)** -> Hold current playback state without unintended switches.
-- **Physical Browsing & 2-Second Dwell Confirm**:
-  - Swipe horizontally on the `GT911` touch panel or gently tilt-and-return the stand (`LSM6DS3TR-C`) to flip through **「私人唱片架」** (`/album/sublist`) and **「近期聆听」** (`/record/recent/album`).
-  - Fast 1-bit preview while browsing -> upgrades automatically to full 4-level grayscale (`gray4`) and plays after settling for 2 seconds (or tap immediately to confirm).
-- **Dual-Mode Playback Engine**:
+PaperCrate brings back the tactile ritual of physical records: pick up an album sleeve to admire the cover and release details vertically, then slot it horizontally onto your desk stand to play and swipe through tracks like a dedicated CD/DVD player.
+
+---
+
+## Product Design & Dual-Posture UI
+
+Driven by the onboard 6-axis IMU (`LSM6DS3TR-C`), Sticky separates **album browsing** from **music playback** across two focused orientations:
+
+| Aspect | Portrait (`480×800`) · Record Store Sleeve | Landscape (`800×480`) · CD/DVD Player |
+| --- | --- | --- |
+| **Experience Metaphor** | Holding a physical vinyl/CD jacket in a record store | Album loaded into a desktop player |
+| **Artwork** | Top full-bleed `480×480` 4-level grayscale cover | Left `400×400` 4-level grayscale cover |
+| **Displayed Info** | Shelf index (`NO. 01 / 14`), release date (`2000.11`), album title, artist, release & track summary | `PLAYING` / `PAUSED` badge, track index (`01 / 10`), song title, artist, track progress scale |
+| **Deliberately Omitted** | No playback status, no track title, no progress bar | No album name, no release date, no shelf clutter |
+| **Footer Bar** | `横置放入播放` + battery `%` | `PAPERCRATE` + `USB` / battery `%` |
+
+### Key Features
+
+- **Single Personal Record Shelf**: Focused solely on your saved albums (**「私人唱片架」** via `/album/sublist`) without "Recently Played" distraction.
+- **E-Ink Typography & Rendering Craft**:
+  - **Frameless Swiss-Grid Obi Layout**: Uses Sticky's physical bezel as the outer frame; 2-line adaptive wrapping prevents abrupt truncation on long titles.
+  - **Dual-Threshold Anti-Blur Pipeline**: Pure-black (`v < 165`) foreground text on paper white + white-preserving threshold (`v > 105`) on inverted footer bars and badges, keeping `14–16 px` CJK/Latin glyphs crisp on SSD1677.
+  - **Hybrid Fast/Gray4 Refresh**: `1-bit` Floyd-Steinberg fast refresh (`~859 ms`) while flipping sleeves, upgrading automatically to 4-level grayscale (`~1.2–1.4 s`) after settling for 2 seconds.
+- **Dual-Mode Mac Playback Engine**:
   - **`ALBUM STREAM`**: Plays complete album tracks sequentially on Mac via `/usr/bin/afplay` using `@neteasecloudmusicapienhanced/api` (no fragile client UI scripting).
   - **`NETEASE SYNC`**: Automatically mirrors active playback from desktop `NeteaseMusic.app` via `media-control`.
 - **Zero-Touch SoftAP Provisioning**:
-  - Captive setup portal **`PaperCrate-Setup`** (`http://192.168.4.1`) with fast STA pre-scan and NVS persistence.
+  - Captive portal **`PaperCrate-Setup`** (`http://192.168.4.1`) with fast STA pre-scan and NVS persistence.
+
+---
+
+## System Architecture
+
+```text
+NetEase Cloud Music ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ──▶ reTerminal Sticky (ESP32-S3)
+                        ├─ ncm-api (:8788)      HTTP JSON +       ├─ LSM6DS3TR-C posture FSM
+                        ├─ FastAPI (:8787)      48 KB / 96 KB     ├─ GT911 touch swipe & tap
+                        ├─ Pillow EPD renderer  raw EPD frames    ├─ 8 MB PSRAM frame cache
+                        └─ afplay / media-control                 └─ 3.97" SSD1677 EPD + BQ27220
+```
 
 ---
 
@@ -24,12 +52,12 @@ An e-ink desktop music frame and personal record shelf for **Seeed Studio reTerm
 ### 1. Start the Mac Companion Service
 
 ```bash
-cd /Users/zhanghuilong/Documents/PaperCrate
+cd PaperCrate
 ./mac-bridge/run.sh
 ```
 
-- Open the printed local console URL (`http://127.0.0.1:8787`) in a browser.
-- Click **「网易云扫码登录」** and scan the QR code with your NetEase Cloud Music mobile app (cookies stay strictly local in gitignored `.local/cookie.local.json`).
+- Open the printed local console URL (`http://127.0.0.1:8787`) in your browser (supports live **Landscape / Portrait** 4-gray preview).
+- Click **「网易云扫码登录」** and scan the QR code with the NetEase Cloud Music mobile app (cookies stay strictly local in gitignored `.local/cookie.local.json`).
 
 ### 2. Provision reTerminal Sticky (First Run)
 
@@ -41,13 +69,12 @@ cd /Users/zhanghuilong/Documents/PaperCrate
 
 | Input | Action |
 | --- | --- |
-| **Place Horizontally** | Switch to `800×480` landscape and play/resume album |
-| **Stand Vertically** | Pause playback and switch to `480×800` portrait |
-| **Lay Flat (`\|az\| > 0.88g`)** | Hold current playback state |
-| **Touch Swipe Left / Right** | Preview next / previous album (`1-bit` fast refresh), auto-play after 2 s |
+| **Place Horizontally** | Switch to `800×480` CD player mode and play/resume selected album |
+| **Stand Vertically** | Pause playback and switch to `480×800` album sleeve mode |
+| **Lay Flat (`\|az\| > 0.88g`)** | Hold current playback state without unintended triggers |
+| **Landscape Swipe Left / Right** | Skip to **next / previous track** in current album |
+| **Portrait Swipe / Tilt / `UP` / `DOWN`** | Browse next / previous album (`1-bit` fast preview), confirm after 2 s (or rotate horizontal to play immediately) |
 | **Touch Tap** | Immediately confirm pending album preview |
-| **Gentle Tilt & Return** | Next / previous album (`22°..52°` pulse in landscape) |
-| **UP / DOWN Short Press** | Toggle between **「私人唱片架」** and **「近期聆听」** |
 | **AI Short Press** | Force full 4-level grayscale screen refresh |
 | **AI Hold 2 s** | Enter deep sleep (wake via button) |
 | **UP + DOWN Hold 2 s** | Re-enter `PaperCrate-Setup` Wi-Fi portal |
@@ -64,12 +91,13 @@ cd firmware
 codecraft lock-project .
 codecraft build-project .
 
-# Flash over USB serial (do not use erase-flash)
+# Check connected USB serial port and flash (do not use erase-flash)
+ls /dev/cu.usbmodem*
 cd devices/reterminal-sticky/targets/examples/epd_hello
-idf.py -p /dev/cu.usbmodem<SERIAL> flash
+idf.py -B ../../../../../.codecraft/builds/reterminal-sticky/epd_hello -p /dev/cu.usbmodem<SERIAL> flash
 ```
 
-### Host & Mac Bridge Tests
+### Host C99 & Mac Bridge Tests
 
 ```bash
 # Host C99 tests (posture FSM + minimal JSON parser)
@@ -113,6 +141,7 @@ PaperCrate/
 
 - [x] **M0**: Repo/branch initialization + Mac NetEase Music PoCs + Sticky hardware panel/IMU PoC
 - [x] **M1**: Sticky drivers (power latch, GT911 touch, shared I2C1 IMU/BQ27220, dual-mode EPD) & posture state machine
-- [x] **M2**: Mac background bridge service (`media-control`, `/album/sublist`, `/record/recent/album`, cover dithering/gray4, WS/HTTP + mDNS)
+- [x] **M2**: Mac background bridge service (`media-control`, `/album/sublist`, cover dithering/gray4, WS/HTTP + mDNS)
 - [x] **M3**: End-to-end Wi-Fi provisioning (`PaperCrate-Setup`), PSRAM cover cache, landscape/portrait UI & dwell auto-play
-- [x] **M4**: Live on-device tuning, crisp e-ink typography/dithering, async playback fixes, and `v1.0.0` release acceptance
+- [x] **M4**: Live on-device tuning, async playback fixes, and `v1.0.0` release acceptance
+- [x] **v1.1**: Record-Store / CD-Player UX redesign, single personal shelf, landscape swipe-to-skip-track, and dual-threshold crisp e-ink typography

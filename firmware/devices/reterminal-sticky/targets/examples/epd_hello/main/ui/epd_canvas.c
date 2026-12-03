@@ -165,6 +165,38 @@ static void draw_text(bool landscape, int x, int y, const char *str, int scale, 
     }
 }
 
+static int draw_text_wrapped(bool landscape, int x, int y, const char *str, int scale, uint8_t gray4,
+                             int max_w, int line_h, int max_lines)
+{
+    if (!str || max_lines <= 0) return y;
+    int step = 6 * scale;
+    int max_chars = max_w / step;
+    if (max_chars < 1) max_chars = 1;
+
+    const char *p = str;
+    int line = 0;
+    while (*p && line < max_lines) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+
+        int len = (int)strlen(p);
+        int take = (len <= max_chars) ? len : max_chars;
+        if (len > max_chars && line + 1 < max_lines) {
+            int sp = take;
+            while (sp > 0 && p[sp] != ' ') sp--;
+            if (sp > 2) take = sp;
+        }
+
+        for (int i = 0; i < take; i++) {
+            draw_char(landscape, x + i * step, y, p[i], scale, gray4);
+        }
+        p += take;
+        y += line_h;
+        line++;
+    }
+    return y;
+}
+
 static void draw_cover_art(bool landscape, int x0, int y0, int size, uint8_t variant)
 {
     fill_rect(landscape, x0, y0, size, size, 3);
@@ -302,12 +334,20 @@ void epd_canvas_render_status(bool landscape, const char *headline, const char *
     memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
     int w = landscape ? 800 : 480;
     int h = landscape ? 480 : 800;
-    draw_rect(landscape, 16, 16, w - 32, h - 32, 2, 1);
-    draw_text(landscape, 48, 72, headline, 3, 0, w - 96);
-    fill_rect(landscape, 48, 114, w - 96, 2, 2);
-    draw_text(landscape, 48, 156, line1, 2, 1, w - 96);
-    draw_text(landscape, 48, 204, line2, 2, 2, w - 96);
-    draw_text(landscape, 48, h - 72, "HOLD UP+DOWN 2S FOR WIFI SETUP", 2, 2, w - 96);
+    int margin = 28;
+    int tw = w - margin * 2;
+    /* Render all fast-mono system text in pure black (gray4=0) to avoid 2x2 dithering breakup. */
+    draw_text(landscape, margin, 22, "PAPERCRATE / SYSTEM", 2, 0, tw);
+    fill_rect(landscape, margin, 48, tw, 2, 0);
+
+    int y = draw_text_wrapped(landscape, margin, 82, headline, 3, 0, tw, 32, 2);
+    fill_rect(landscape, margin, y + 10, tw, 1, 0);
+
+    y = draw_text_wrapped(landscape, margin, y + 36, line1, 2, 0, tw, 24, 2);
+    draw_text_wrapped(landscape, margin, y + 16, line2, 2, 0, tw, 24, 2);
+
+    fill_rect(landscape, margin, h - 56, tw, 2, 0);
+    draw_text_wrapped(landscape, margin, h - 38, "HOLD UP+DOWN 2S FOR WIFI SETUP", 2, 0, tw, 20, 1);
 }
 
 void epd_canvas_render_sleep(bool landscape)
@@ -316,9 +356,12 @@ void epd_canvas_render_sleep(bool landscape)
     memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
     int w = landscape ? 800 : 480;
     int h = landscape ? 480 : 800;
-    draw_rect(landscape, 20, 20, w - 40, h - 40, 3, 0);
-    draw_text(landscape, 60, h / 2 - 40, "PAPERCRATE SLEEPING", 3, 0, w - 120);
-    draw_text(landscape, 60, h / 2 + 20, "PRESS AI KEY TO WAKE", 2, 1, w - 120);
+    int margin = 28;
+    int tw = w - margin * 2;
+    draw_text(landscape, margin, 22, "PAPERCRATE / SLEEP", 2, 0, tw);
+    fill_rect(landscape, margin, 48, tw, 2, 0);
+    int y = draw_text_wrapped(landscape, margin, h / 2 - 44, "PAPERCRATE SLEEPING", 3, 0, tw, 32, 2);
+    draw_text_wrapped(landscape, margin, y + 18, "PRESS AI KEY TO WAKE", 2, 0, tw, 24, 2);
 }
 
 esp_err_t epd_canvas_present_fast(void)
