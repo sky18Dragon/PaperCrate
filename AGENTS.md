@@ -6,7 +6,7 @@ Read the current branch and worktree before making changes. Preserve existing ed
 This repository contains separate firmware workspaces and a shared Mac bridge:
 
 - **Sticky application**: [firmware/project.yaml](firmware/project.yaml) and [firmware/AGENTS.md](firmware/AGENTS.md) (`esp-idf/reterminal-sticky`, ESP-IDF `6.0.2`).
-- **Read Pico application**: `firmware-read-pico/project.yaml` and its `AGENTS.md`, once that exported workspace exists (`esp-idf/read-pico`, ESP-IDF `6.1.0`). Do not assume an unregistered Target.
+- **Read Pico application**: [firmware-read-pico/project.yaml](firmware-read-pico/project.yaml) and [firmware-read-pico/AGENTS.md](firmware-read-pico/AGENTS.md) (`esp-idf/read-pico`, ESP-IDF `6.1`). Keep its toolchain, lockfile, and build outputs strictly separate from Sticky.
 - **Shared behavior & protocol**: [protocol/spec.md](protocol/spec.md) and the actual client/server implementation in [mac-bridge/](mac-bridge/).
 - **Device facts**: The selected workspace's Device `AGENTS.md` and cited native sources.
 

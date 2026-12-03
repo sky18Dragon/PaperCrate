@@ -1,0 +1,146 @@
+#include "pico_input.h"
+
+#include <stdlib.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define PICO_KEY_AREA_TOP       1300
+#define PICO_KEY_PITCH          160
+#define PICO_KEY_COUNT          3
+#define PICO_KEY_LONG_MS        1500U
+
+#define SWIPE_MIN_PX            70
+#define TAP_MAX_TRAVEL_PX       25
+#define TAP_MAX_HOLD_MS         500U
+
+static bool s_touch_active;
+static bool s_multi_cancelled;
+static bool s_is_bezel_key;
+static int s_bezel_key_idx = -1;
+static bool s_bezel_long_fired;
+static uint32_t s_hold_ms;
+static int s_start_x;
+static int s_start_y;
+static int s_last_x;
+static int s_last_y;
+
+static int hit_bezel_key(uint16_t x, uint16_t y)
+{
+    if (y < PICO_KEY_AREA_TOP) return -1;
+    int idx = (int)(x / PICO_KEY_PITCH);
+    if (idx < 0 || idx >= PICO_KEY_COUNT) return -1;
+    return idx;
+}
+
+bool pico_input_key2_held_at_boot(cst836u_handle_t tp)
+{
+    if (!tp) return false;
+    int hits = 0;
+    for (int i = 0; i < 6; i++) {
+        cst836u_touch_t t = {0};
+        if (cst836u_read(tp, &t) == ESP_OK && t.touched && t.count == 1) {
+            if (hit_bezel_key(t.x, t.y) == 1) {
+                hits++;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+    return hits >= 3;
+}
+
+static void reset_touch_state(void)
+{
+    s_touch_active = false;
+    s_multi_cancelled = false;
+    s_is_bezel_key = false;
+    s_bezel_key_idx = -1;
+    s_bezel_long_fired = false;
+    s_hold_ms = 0;
+}
+
+pico_input_event_t pico_input_poll(cst836u_handle_t tp, bool landscape, uint32_t dt_ms)
+{
+    if (!tp) return PICO_INPUT_NONE;
+
+    cst836u_touch_t t = {0};
+    if (cst836u_read(tp, &t) != ESP_OK) {
+        return PICO_INPUT_NONE;
+    }
+
+    if (t.touched && t.count > 0) {
+        if (t.count > 1) {
+            /* Cancel any gesture or bezel hold cleanly on multi-touch */
+            s_touch_active = true;
+            s_multi_cancelled = true;
+            return PICO_INPUT_NONE;
+        }
+        if (s_multi_cancelled) {
+            return PICO_INPUT_NONE;
+        }
+
+        if (!s_touch_active) {
+            s_touch_active = true;
+            s_hold_ms = dt_ms;
+            s_bezel_long_fired = false;
+            int k = hit_bezel_key(t.x, t.y);
+            if (k >= 0) {
+                s_is_bezel_key = true;
+                s_bezel_key_idx = k;
+            } else {
+                s_is_bezel_key = false;
+                s_bezel_key_idx = -1;
+                s_start_x = s_last_x = (int)t.x;
+                s_start_y = s_last_y = (int)t.y;
+            }
+        } else {
+            s_hold_ms += dt_ms;
+            if (!s_is_bezel_key) {
+                s_last_x = (int)t.x;
+                s_last_y = (int)t.y;
+            } else if (s_bezel_key_idx == 1 && !s_bezel_long_fired && s_hold_ms >= PICO_KEY_LONG_MS) {
+                s_bezel_long_fired = true;
+                return PICO_INPUT_KEY2_LONG;
+            }
+        }
+        return PICO_INPUT_NONE;
+    }
+
+    if (!s_touch_active) {
+        return PICO_INPUT_NONE;
+    }
+
+    /* Finger lifted */
+    if (s_multi_cancelled) {
+        reset_touch_state();
+        return PICO_INPUT_NONE;
+    }
+
+    pico_input_event_t evt = PICO_INPUT_NONE;
+    if (s_is_bezel_key) {
+        if (!s_bezel_long_fired) {
+            if (s_bezel_key_idx == 0) evt = PICO_INPUT_KEY1_SHORT;
+            else if (s_bezel_key_idx == 1) evt = PICO_INPUT_KEY2_SHORT;
+            else if (s_bezel_key_idx == 2) evt = PICO_INPUT_KEY3_SHORT;
+        }
+    } else {
+        int dx = s_last_x - s_start_x;
+        int dy = s_last_y - s_start_y;
+        int adx = abs(dx);
+        int ady = abs(dy);
+
+        /* Landscape uses rotated 90 deg CCW coordinates: logical horizontal axis runs along +dy. */
+        int horiz = landscape ? dy : dx;
+        int a_horiz = abs(horiz);
+        int a_perp = landscape ? adx : ady;
+
+        if (a_horiz >= SWIPE_MIN_PX && (a_horiz * 5) > (a_perp * 6)) {
+            evt = (horiz < 0) ? PICO_INPUT_SWIPE_LEFT : PICO_INPUT_SWIPE_RIGHT;
+        } else if (adx < TAP_MAX_TRAVEL_PX && ady < TAP_MAX_TRAVEL_PX && s_hold_ms < TAP_MAX_HOLD_MS) {
+            evt = PICO_INPUT_TAP;
+        }
+    }
+
+    reset_touch_state();
+    return evt;
+}

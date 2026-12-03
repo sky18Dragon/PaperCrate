@@ -72,3 +72,74 @@ jobs:
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/epd_hello.bin
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/bootloader/bootloader.bin
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/partition_table/partition-table.bin
+
+  firmware-read-pico-build:
+    name: Firmware Build (Read Pico / ESP32-S3, IDF v6.1)
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Read Pico Host C99 Tests
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+            firmware-read-pico/tests/test_posture_fsm_accel.c \
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/posture_fsm.c \
+            -lm -o /tmp/test_posture_fsm_accel && /tmp/test_posture_fsm_accel
+
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+            firmware-read-pico/tests/test_mini_json.c \
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mini_json.c \
+            -o /tmp/test_pico_mini_json && /tmp/test_pico_mini_json
+
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+            firmware-read-pico/tests/test_mono_expand.c \
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mono_expand.c \
+            -o /tmp/test_mono_expand && /tmp/test_mono_expand
+
+      - name: Build Read Pico Firmware (epd_hello)
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware-read-pico/devices/read-pico/targets/examples/epd_hello
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py size
+
+      - name: Package Merged Read Pico Firmware & SHA256
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware-read-pico/devices/read-pico/targets/examples/epd_hello
+          MERGED_BIN="build/PaperCrate-Read-Pico-ESP32S3-merged.bin"
+          if ! idf.py merge-bin -o "${MERGED_BIN}"; then
+            (
+              cd build
+              python3 -m esptool --chip esp32s3 merge_bin -o "PaperCrate-Read-Pico-ESP32S3-merged.bin" @flash_args
+            )
+          fi
+          (
+            cd build
+            sha256sum \
+              PaperCrate-Read-Pico-ESP32S3-merged.bin \
+              epd_hello.bin \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              > PaperCrate-Read-Pico-ESP32S3.sha256
+          )
+
+      - name: Upload Read Pico Firmware Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperCrate-Read-Pico-Firmware-ESP32S3
+          path: |
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/PaperCrate-Read-Pico-ESP32S3-merged.bin
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/PaperCrate-Read-Pico-ESP32S3.sha256
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/epd_hello.bin
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/bootloader/bootloader.bin
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/partition_table/partition-table.bin
