@@ -36,12 +36,26 @@ ln -s /Applications "${STAGE_DIR}/Applications"
 cp "${SCRIPT_DIR}/THIRD_PARTY_LICENSES.txt" "${STAGE_DIR}/THIRD_PARTY_LICENSES.txt"
 
 rm -f "${DMG_PATH}" "${SHA_PATH}"
-hdiutil create \
-  -volname "${APP_NAME}" \
-  -srcfolder "${STAGE_DIR}" \
-  -ov \
-  -format UDZO \
-  "${DMG_PATH}"
+created=0
+for attempt in 1 2 3 4 5; do
+  rm -f "${DMG_PATH}"
+  sync
+  if hdiutil create \
+    -volname "${APP_NAME}" \
+    -srcfolder "${STAGE_DIR}" \
+    -ov \
+    -format UDZO \
+    "${DMG_PATH}"; then
+    created=1
+    break
+  fi
+  echo "hdiutil create failed on attempt ${attempt}; retrying..." >&2
+  sleep $((3 * attempt))
+done
+if [[ "${created}" -ne 1 ]]; then
+  echo "hdiutil create failed after 5 attempts" >&2
+  exit 1
+fi
 
 (
   cd "${OUT_DIR}"

@@ -29,11 +29,14 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Import Developer ID Certificate
-        if: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
         env:
           CERT_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
+          if [[ -z "${CERT_B64:-}" || -z "${CERT_PASS:-}" ]]; then
+            echo "Skipping Developer ID certificate import (MACOS_CERT_P12_BASE64 / MACOS_CERT_PASSWORD not configured)."
+            exit 0
+          fi
           KEYCHAIN_PATH="$RUNNER_TEMP/release.keychain-db"
           security create-keychain -p "$CERT_PASS" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
@@ -73,13 +76,16 @@ jobs:
           bash mac-bridge/packaging/build_dmg.sh --arch "${{ matrix.arch }}"
 
       - name: Notarize & Staple DMG
-        if: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           SIGN_ID: ${{ secrets.MACOS_DEVELOPER_ID }}
         run: |
+          if [[ -z "${APPLE_ID:-}" || -z "${APPLE_TEAM_ID:-}" || -z "${APPLE_APP_PASSWORD:-}" || -z "${SIGN_ID:-}" ]]; then
+            echo "Skipping DMG notarization (Apple notarization secrets not configured)."
+            exit 0
+          fi
           DMG="mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg"
           codesign --force --sign "${SIGN_ID}" --timestamp "${DMG}"
           xcrun notarytool submit "${DMG}" \
@@ -92,6 +98,7 @@ jobs:
           (cd mac-bridge/packaging/dist && shasum -a 256 "PaperCrate-macOS-${{ matrix.arch }}.dmg" > "PaperCrate-macOS-${{ matrix.arch }}.dmg.sha256")
 
       - name: Upload Draft Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           draft: true
@@ -99,3 +106,48 @@ jobs:
             mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg
             mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg.sha256
             mac-bridge/packaging/THIRD_PARTY_LICENSES.txt
+
+  release-firmware:
+    name: Build & Release Firmware (ESP32-S3)
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.0.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ESP32-S3 Firmware & Package Assets
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware/devices/reterminal-sticky/targets/examples/epd_hello
+          idf.py set-target esp32s3
+          idf.py build
+          mkdir -p dist
+          MERGED_BIN="dist/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin"
+          if ! idf.py merge-bin -o "${MERGED_BIN}"; then
+            (
+              cd build
+              python3 -m esptool --chip esp32s3 merge_bin -o "../${MERGED_BIN}" @flash_args
+            )
+          fi
+          (
+            cd build
+            zip -j "../dist/PaperCrate-reTerminal-Sticky-ESP32S3-split.zip" \
+              epd_hello.bin \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              flash_args
+          )
+          (
+            cd dist
+            sha256sum PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin PaperCrate-reTerminal-Sticky-ESP32S3-split.zip > PaperCrate-reTerminal-Sticky-ESP32S3.sha256
+          )
+
+      - name: Upload Draft Firmware Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3-split.zip
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3.sha256

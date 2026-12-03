@@ -1,0 +1,71 @@
+name: Firmware CI Build & Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  firmware-build:
+    name: Firmware Build (ESP32-S3)
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.0.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Firmware Host C99 Tests
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+            firmware/tests/test_posture_fsm.c \
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/posture_fsm.c \
+            -lm -o /tmp/test_posture_fsm && /tmp/test_posture_fsm
+
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+            firmware/tests/test_mini_json.c \
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
+            -o /tmp/test_mini_json && /tmp/test_mini_json
+
+      - name: Build ESP32-S3 Firmware (epd_hello)
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware/devices/reterminal-sticky/targets/examples/epd_hello
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py size
+
+      - name: Package Merged Firmware & SHA256
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware/devices/reterminal-sticky/targets/examples/epd_hello
+          MERGED_BIN="build/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin"
+          if ! idf.py merge-bin -o "${MERGED_BIN}"; then
+            (
+              cd build
+              python3 -m esptool --chip esp32s3 merge_bin -o "PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin" @flash_args
+            )
+          fi
+          (
+            cd build
+            sha256sum \
+              PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin \
+              epd_hello.bin \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              > PaperCrate-reTerminal-Sticky-ESP32S3.sha256
+          )
+
+      - name: Upload Firmware Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperCrate-Firmware-ESP32S3
+          path: |
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/PaperCrate-reTerminal-Sticky-ESP32S3.sha256
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/epd_hello.bin
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/bootloader/bootloader.bin
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/partition_table/partition-table.bin
