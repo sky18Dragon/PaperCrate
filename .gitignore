@@ -1,0 +1,27 @@
+# ESP-IDF & Firmware build artifacts
+build/
+build-*/
+sdkconfig
+sdkconfig.old
+managed_components/
+.codecraft/
+
+# Python / Node environments
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+
+# OS & Editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local secrets, credentials & generated PoC artifacts
+.env
+.env.*
+*cookie*
+*secret*
+*.local.json
+poc_output/

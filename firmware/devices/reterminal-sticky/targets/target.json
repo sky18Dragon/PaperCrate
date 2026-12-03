@@ -1,0 +1,125 @@
+{
+  "dependencies": [],
+  "device": "reterminal-sticky",
+  "example_dependencies": {
+    "epd_hello": [
+      "devices/reterminal-sticky/targets/examples/epd_hello/dependencies.lock",
+      "devices/reterminal-sticky/targets/examples/epd_hello/main/idf_component.yml"
+    ]
+  },
+  "example_inputs": {
+    "epd_hello": [
+      "devices/reterminal-sticky/targets/examples/epd_hello",
+      "devices/reterminal-sticky/targets/bsp/include/bsp_epd.h",
+      "devices/reterminal-sticky/targets/bsp/src/bsp_epd.c"
+    ]
+  },
+  "examples": [
+    "epd_hello"
+  ],
+  "firmware": {
+    "formats": [
+      "bin"
+    ],
+    "purpose": "factory",
+    "security": "unsigned-unencrypted"
+  },
+  "id": "esp-idf/reterminal-sticky",
+  "inputs": [
+    "devices/reterminal-sticky/targets/bsp/CMakeLists.txt",
+    "devices/reterminal-sticky/targets/bsp/idf_component.yml",
+    "devices/reterminal-sticky/targets/bsp/include/bsp_pins.h",
+    "devices/reterminal-sticky/targets/README.md",
+    "devices/reterminal-sticky/targets/README.zh_CN.md"
+  ],
+  "interfaces": [
+    {
+      "configuration": {
+        "bits_per_pixel": {
+          "description": "Native framebuffer packing",
+          "maximum": 64,
+          "minimum": 0,
+          "reason": "No source-backed bound or measurement is registered; do not infer a default.",
+          "status": "unknown",
+          "type": "integer",
+          "unit": "bit",
+          "value": null
+        },
+        "height": {
+          "description": "Logical height",
+          "maximum": 16384,
+          "minimum": 0,
+          "source": {
+            "assertion": "#define BSP_EPD_HEIGHT           800",
+            "path": "devices/reterminal-sticky/targets/bsp/include/bsp_epd.h"
+          },
+          "status": "known",
+          "type": "integer",
+          "unit": "px",
+          "value": 800
+        },
+        "width": {
+          "description": "Logical width",
+          "maximum": 16384,
+          "minimum": 0,
+          "source": {
+            "assertion": "#define BSP_EPD_WIDTH            480",
+            "path": "devices/reterminal-sticky/targets/bsp/include/bsp_epd.h"
+          },
+          "status": "known",
+          "type": "integer",
+          "unit": "px",
+          "value": 480
+        }
+      },
+      "example_implementation": {
+        "epd_hello": [
+          "devices/reterminal-sticky/targets/bsp/include/bsp_epd.h"
+        ]
+      },
+      "id": "display",
+      "implementation": [],
+      "limitations": [
+        "Physical behavior and resource bounds require device evidence. See the Device reference for hardware prerequisites and the supported interface scope."
+      ],
+      "operations": {
+        "present": {
+          "reason": "Native API semantics and lifetime are defined in the cited implementation.",
+          "source": "devices/reterminal-sticky/targets/bsp/include/bsp_epd.h",
+          "supported": true,
+          "symbol": "bsp_epd_update"
+        }
+      },
+      "resources": {
+        "peak_memory_bytes": {
+          "description": "Upper bound on peak implementation working memory; unknown without measurement",
+          "minimum": 0,
+          "reason": "No source-backed bound or measurement is registered; do not infer a default.",
+          "status": "unknown",
+          "type": "integer",
+          "unit": "byte",
+          "value": null
+        },
+        "persistent_storage_bytes": {
+          "description": "Upper bound on implementation persistent storage footprint",
+          "minimum": 0,
+          "reason": "No source-backed bound or measurement is registered; do not infer a default.",
+          "status": "unknown",
+          "type": "integer",
+          "unit": "byte",
+          "value": null
+        }
+      }
+    }
+  ],
+  "path": "devices/reterminal-sticky/targets",
+  "platform": "esp-idf",
+  "schema_version": 3,
+  "toolchain": {
+    "name": "esp-idf",
+    "source": "devices/reterminal-sticky/targets/README.md",
+    "target": "esp32s3",
+    "version": "6.0.2"
+  },
+  "variants": {}
+}

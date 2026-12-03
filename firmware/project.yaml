@@ -1,0 +1,51 @@
+{
+  "brief": {
+    "bom": [
+      {
+        "item": "Seeed Studio reTerminal Sticky (ESP32-S3, 3.97-inch e-paper, GT911 touch, LSM6DS3TR-C IMU)",
+        "quantity": 1,
+        "source": "devices/reterminal-sticky/AGENTS.md"
+      },
+      {
+        "item": "USB-C power and data cable",
+        "quantity": 1,
+        "source": null
+      },
+      {
+        "item": "MacBook running NetEase Cloud Music desktop client",
+        "quantity": 1,
+        "source": null
+      }
+    ],
+    "name": "PaperCrate",
+    "purpose": "E-ink desktop music frame & personal record shelf for reTerminal Sticky synced over Wi-Fi with NetEase Cloud Music on macOS",
+    "scenarios": [
+      "USB-C powered always-on desktop music frame with automatic landscape-to-play and portrait-to-pause posture control",
+      "Touch horizontal swipe and physical tilt browsing of personal record shelf (/album/sublist) and recent listening (/record/recent/album) with 2-second dwell auto-play",
+      "Hybrid 1-bit fast refresh while browsing and 4-level grayscale full refresh when settled"
+    ],
+    "target_users": [
+      "Desktop music listeners using NetEase Cloud Music on macOS",
+      "reTerminal Sticky owners"
+    ]
+  },
+  "cli": {
+    "contract": 4,
+    "version": "0.5.1"
+  },
+  "device": "reterminal-sticky",
+  "example": "epd_hello",
+  "interfaces": [
+    "display"
+  ],
+  "schema_version": 4,
+  "secrets": {},
+  "skills": [],
+  "target": "esp-idf/reterminal-sticky",
+  "toolchain": {
+    "name": "esp-idf",
+    "source": "devices/reterminal-sticky/targets/README.md",
+    "target": "esp32s3",
+    "version": "6.0.2"
+  }
+}
