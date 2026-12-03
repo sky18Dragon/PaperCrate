@@ -10,6 +10,7 @@ managed_components/
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 node_modules/
 
 # OS & Editors
@@ -25,3 +26,5 @@ node_modules/
 *secret*
 *.local.json
 poc_output/
+.cache/
+.local/
