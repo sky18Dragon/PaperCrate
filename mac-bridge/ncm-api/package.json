@@ -1,0 +1,9 @@
+{
+  "name": "papercrate-ncm-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@neteasecloudmusicapienhanced/api": "^4.25.0"
+  }
+}
