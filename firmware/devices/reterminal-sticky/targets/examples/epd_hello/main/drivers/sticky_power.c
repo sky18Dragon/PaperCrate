@@ -57,8 +57,30 @@ bool sticky_ext_power_present(void)
     return gpio_get_level(STICKY_PIN_EXT_PWR) == 1;
 }
 
+bool sticky_key_up_held_at_boot(void)
+{
+    return gpio_get_level(BSP_PIN_KEY_UP) == 0;
+}
+
 sticky_key_event_t sticky_keys_poll(uint32_t dt_ms)
 {
+    static uint32_t combo_ms;
+    static bool combo_fired;
+
+    bool up_down = (gpio_get_level(BSP_PIN_KEY_UP) == 0) && (gpio_get_level(BSP_PIN_KEY_DOWN) == 0);
+    if (up_down) {
+        combo_ms += dt_ms;
+        if (!combo_fired && combo_ms >= KEY_AI_HOLD_MS) {
+            combo_fired = true;
+            s_keys[1].long_fired = true;
+            s_keys[2].long_fired = true;
+            return KEY_EVT_UP_DOWN_HOLD_2S;
+        }
+    } else {
+        combo_ms = 0;
+        combo_fired = false;
+    }
+
     sticky_key_event_t evt = KEY_EVT_NONE;
     for (int i = 0; i < 3; i++) {
         bool down = (gpio_get_level(s_keys[i].pin) == 0);

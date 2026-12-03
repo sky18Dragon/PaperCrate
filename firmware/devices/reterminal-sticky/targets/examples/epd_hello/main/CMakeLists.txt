@@ -2,14 +2,18 @@ idf_component_register(
     SRCS
         "main.c"
         "core/posture_fsm.c"
+        "core/mini_json.c"
         "drivers/sticky_power.c"
         "drivers/sticky_i2c1.c"
         "drivers/sticky_touch.c"
+        "net/sticky_wifi.c"
+        "net/bridge_client.c"
         "ui/epd_canvas.c"
     INCLUDE_DIRS
         "."
         "core"
         "drivers"
+        "net"
         "ui"
     REQUIRES
         bsp
@@ -18,4 +22,11 @@ idf_component_register(
         esp_driver_spi
         esp_driver_i2c
         esp_timer
+        nvs_flash
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
+        esp_http_client
+        lwip
 )
