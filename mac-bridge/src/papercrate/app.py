@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import socket
+import subprocess
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -34,15 +36,68 @@ class _WsHub:
             asyncio.run_coroutine_threadsafe(self.broadcast(payload), self.loop)
 
 
+def _is_usable_lan_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except ipaddress.AddressValueError:
+        return False
+    if addr.is_loopback or addr.is_link_local or addr in ipaddress.IPv4Network("198.18.0.0/15"):
+        return False
+    return True
+
+
+def _get_iface_ipv4(iface: str) -> str | None:
+    try:
+        res = subprocess.run(
+            ["ipconfig", "getifaddr", iface],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        ip = res.stdout.strip()
+        if _is_usable_lan_ip(ip):
+            return ip
+    except Exception:
+        pass
+    return None
+
+
 def _get_lan_ip() -> str:
+    try:
+        res = subprocess.run(
+            ["route", "-n", "get", "default"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if line.startswith("interface:"):
+                iface = line.split(":", 1)[1].strip()
+                if iface and not iface.startswith("utun"):
+                    ip = _get_iface_ipv4(iface)
+                    if ip:
+                        return ip
+    except Exception:
+        pass
+
+    for idx in range(16):
+        ip = _get_iface_ipv4(f"en{idx}")
+        if ip:
+            return ip
+
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("10.255.255.255", 1))
         ip = s.getsockname()[0]
         s.close()
-        return ip
+        if _is_usable_lan_ip(ip):
+            return ip
     except Exception:
-        return "127.0.0.1"
+        pass
+    return "127.0.0.1"
 
 
 def _register_mdns(port: int):
@@ -76,6 +131,7 @@ def create_app(controller: PaperCrateController | None = None, enable_background
         zc_tuple = (None, None)
         poll_task = None
         if enable_background:
+            await asyncio.to_thread(ctrl.ncm.wait_ready, 6.0)
             await asyncio.to_thread(ctrl.refresh_shelves)
             zc_tuple = _register_mdns(BRIDGE_PORT)
 

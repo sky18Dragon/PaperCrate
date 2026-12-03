@@ -10,18 +10,39 @@ BSP_H = 800
 MONO_BYTES = (BSP_W // 8) * BSP_H   # 48000
 GRAY4_BYTES = (BSP_W // 4) * BSP_H  # 96000
 
-FONT_CANDIDATES = (
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/System/Library/Fonts/STHeiti Medium.ttc",
-    "/System/Library/Fonts/PingFang.ttc",
+BOLD_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
+    ("/System/Library/Fonts/STHeiti Medium.ttc", 1),
+    ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/System/Library/Fonts/PingFang.ttc", 0),
+)
+
+REGULAR_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
+    ("/System/Library/Fonts/STHeiti Medium.ttc", 1),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
+    ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/System/Library/Fonts/PingFang.ttc", 0),
 )
 
 
-def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    for p in FONT_CANDIDATES:
-        if Path(p).exists():
+def _make_gray4_palette() -> Image.Image:
+    pal = Image.new("P", (1, 1))
+    entries = [0, 0, 0, 85, 85, 85, 170, 170, 170, 255, 255, 255] * 64
+    pal.putpalette(entries[:768])
+    return pal
+
+
+_GRAY4_PALETTE = _make_gray4_palette()
+
+
+def _load_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    candidates = BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES
+    for path_str, index in candidates:
+        if Path(path_str).exists():
             try:
-                return ImageFont.truetype(p, size=size)
+                return ImageFont.truetype(path_str, size=size, index=index)
             except OSError:
                 continue
     return ImageFont.load_default()
@@ -106,10 +127,13 @@ def _build_cover_tile(cover_bytes: bytes | None, size: int, fmt: str) -> Image.I
         try:
             src = Image.open(io.BytesIO(cover_bytes)).convert("L")
             sq = ImageOps.fit(src, (size, size), method=Image.Resampling.LANCZOS)
-            sq = ImageEnhance.Contrast(sq).enhance(1.15)
+            sq = ImageOps.autocontrast(sq, cutoff=1)
+            sq = ImageEnhance.Contrast(sq).enhance(1.22)
+            sq = ImageEnhance.Sharpness(sq).enhance(1.35)
             if fmt == "mono":
                 return sq.convert("1", dither=Image.Dither.FLOYDSTEINBERG).convert("L")
-            return _quantize_gray4_l(sq)
+            q = sq.convert("RGB").quantize(palette=_GRAY4_PALETTE, dither=Image.Dither.FLOYDSTEINBERG).convert("L")
+            return _quantize_gray4_l(q)
         except Exception:
             pass
 
@@ -121,7 +145,28 @@ def _build_cover_tile(cover_bytes: bytes | None, size: int, fmt: str) -> Image.I
     d.ellipse([cx - 120, cy - 120, cx + 120, cy + 120], fill=0)
     d.ellipse([cx - 46, cy - 46, cx + 46, cy + 46], fill=170)
     d.ellipse([cx - 12, cy - 12, cx + 12, cy + 12], fill=255)
-    return tile if fmt == "gray4" else tile.convert("1", dither=Image.Dither.NONE).convert("L")
+    return _quantize_gray4_l(tile) if fmt == "gray4" else tile.convert("1", dither=Image.Dither.NONE).convert("L")
+
+
+def _draw_status_badge(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    playing: bool,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+) -> None:
+    draw.rectangle([x, y, x + w, y + h], fill=0)
+    cy = y + h // 2
+    if playing:
+        draw.polygon([(x + 16, cy - 8), (x + 16, cy + 8), (x + 30, cy)], fill=255)
+        label = "PLAYING"
+    else:
+        draw.rectangle([x + 16, cy - 8, x + 21, cy + 8], fill=255)
+        draw.rectangle([x + 25, cy - 8, x + 30, cy + 8], fill=255)
+        label = "PAUSED"
+    draw.text((x + 42, y + 10), label, fill=255, font=font)
 
 
 def render_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
@@ -132,87 +177,93 @@ def render_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
         raise ValueError(f"Unsupported fmt: {fmt}")
 
     w, h = (800, 480) if orient == "landscape" else (480, 800)
-    canvas = Image.new("L", (w, h), 255)
-    draw = ImageDraw.Draw(canvas)
-
     mid_gray = 85 if fmt == "gray4" else 0
-    soft_gray = 170 if fmt == "gray4" else 0
 
-    f_tag = _load_font(16)
-    f_sub = _load_font(22)
-    f_title = _load_font(30)
-    f_small = _load_font(15)
+    f_tag = _load_font(17, bold=False)
+    f_album = _load_font(20, bold=False)
+    f_artist = _load_font(23, bold=True)
+    f_title = _load_font(34, bold=True)
+    f_badge = _load_font(17, bold=True)
+    f_small = _load_font(16, bold=False)
 
     cover_sz = 360
     cover = _build_cover_tile(model.cover_bytes, cover_sz, fmt)
 
-    draw.rectangle([10, 10, w - 11, h - 11], outline=soft_gray, width=2)
+    # Render typography and badges in pure B/W first, then threshold for razor-sharp e-ink edges.
+    ui_layer = Image.new("L", (w, h), 255)
+    ui_draw = ImageDraw.Draw(ui_layer)
 
     if orient == "landscape":
         cx, cy = 44, 60
-        canvas.paste(cover, (cx, cy))
-        draw.rectangle([cx - 1, cy - 1, cx + cover_sz, cy + cover_sz], outline=0, width=2)
+        tx, tw = 438, 322
+        ui_draw.text((tx, 52), f"PAPERCRATE · {model.shelf_label}", fill=0, font=f_tag)
 
-        tx = 440
-        tw = 320
-        draw.text((tx, 54), f"PAPERCRATE · {model.shelf_label}", fill=mid_gray, font=f_tag)
-        draw.line([(tx, 84), (tx + tw, 84)], fill=soft_gray, width=2)
+        title = _truncate_text(ui_draw, model.track_title or model.album_name, f_title, tw)
+        artist = _truncate_text(ui_draw, model.artist, f_artist, tw)
+        album = _truncate_text(ui_draw, f"《{model.album_name}》" if model.album_name else "", f_album, tw)
 
-        title = _truncate_text(draw, model.track_title or model.album_name, f_title, tw)
-        artist = _truncate_text(draw, model.artist, f_sub, tw)
-        album = _truncate_text(draw, f"《{model.album_name}》" if model.album_name else "", f_sub, tw)
+        ui_draw.text((tx, 106), title, fill=0, font=f_title)
+        ui_draw.text((tx, 162), artist, fill=0, font=f_artist)
+        ui_draw.text((tx, 202), album, fill=0, font=f_album)
 
-        draw.text((tx, 114), title, fill=0, font=f_title)
-        draw.text((tx, 168), artist, fill=mid_gray, font=f_sub)
-        draw.text((tx, 206), album, fill=mid_gray, font=f_sub)
-
-        badge = "▶ PLAYING" if model.playing else "❚❚ PAUSED"
-        draw.rectangle([tx, 274, tx + 178, 314], fill=0)
-        draw.text((tx + 16, 284), badge, fill=255, font=f_tag)
+        _draw_status_badge(ui_draw, tx, 266, 160, 40, model.playing, f_badge)
         if model.track_count > 0:
-            draw.text((tx + 194, 284), f"TRK {model.track_index + 1}/{model.track_count}", fill=mid_gray, font=f_tag)
+            ui_draw.text((tx + 174, 276), f"TRK {model.track_index + 1}/{model.track_count}", fill=0, font=f_tag)
 
-        # Shelf dots
         visible = min(model.album_count, 10)
         for i in range(visible):
             dx = tx + i * 24
             if i == (model.album_index % max(1, visible)):
-                draw.rectangle([dx, 354, dx + 13, 367], fill=0)
-            else:
-                draw.rectangle([dx, 354, dx + 13, 367], outline=mid_gray, width=2)
+                ui_draw.rectangle([dx, 346, dx + 13, 359], fill=0)
 
         counter = f"{model.album_index + 1}/{max(1, model.album_count)}"
-        draw.text((tx, 404), f"{model.mode_label} · {counter}", fill=mid_gray, font=f_small)
+        ui_draw.text((tx, 396), f"{model.mode_label} · {counter}", fill=0, font=f_small)
     else:
         cx, cy = 60, 74
-        draw.text((60, 34), f"PAPERCRATE · {model.shelf_label}", fill=mid_gray, font=f_tag)
-        draw.text((346, 34), f"{model.album_index + 1}/{max(1, model.album_count)}", fill=mid_gray, font=f_tag)
-
-        canvas.paste(cover, (cx, cy))
-        draw.rectangle([cx - 1, cy - 1, cx + cover_sz, cy + cover_sz], outline=0, width=2)
-
         tx, tw = 60, 360
-        title = _truncate_text(draw, model.track_title or model.album_name, f_title, tw)
-        artist = _truncate_text(draw, model.artist, f_sub, tw)
-        album = _truncate_text(draw, f"《{model.album_name}》" if model.album_name else "", f_sub, tw)
+        ui_draw.text((tx, 34), f"PAPERCRATE · {model.shelf_label}", fill=0, font=f_tag)
+        ui_draw.text((352, 34), f"{model.album_index + 1}/{max(1, model.album_count)}", fill=0, font=f_tag)
 
-        draw.text((tx, 466), title, fill=0, font=f_title)
-        draw.text((tx, 518), artist, fill=mid_gray, font=f_sub)
-        draw.text((tx, 554), album, fill=mid_gray, font=f_sub)
+        title = _truncate_text(ui_draw, model.track_title or model.album_name, f_title, tw)
+        artist = _truncate_text(ui_draw, model.artist, f_artist, tw)
+        album = _truncate_text(ui_draw, f"《{model.album_name}》" if model.album_name else "", f_album, tw)
 
-        badge = "▶ PLAYING" if model.playing else "❚❚ PAUSED"
-        draw.rectangle([tx, 616, tx + 186, 656], fill=0)
-        draw.text((tx + 18, 626), badge, fill=255, font=f_tag)
+        ui_draw.text((tx, 462), title, fill=0, font=f_title)
+        ui_draw.text((tx, 518), artist, fill=0, font=f_artist)
+        ui_draw.text((tx, 556), album, fill=0, font=f_album)
+
+        _draw_status_badge(ui_draw, tx, 614, 160, 40, model.playing, f_badge)
+        if model.track_count > 0:
+            ui_draw.text((tx + 176, 624), f"TRK {model.track_index + 1}/{model.track_count}", fill=0, font=f_tag)
 
         visible = min(model.album_count, 10)
         for i in range(visible):
             dx = tx + i * 26
             if i == (model.album_index % max(1, visible)):
-                draw.rectangle([dx, 692, dx + 14, 706], fill=0)
-            else:
-                draw.rectangle([dx, 692, dx + 14, 706], outline=mid_gray, width=2)
+                ui_draw.rectangle([dx, 690, dx + 14, 704], fill=0)
 
-        draw.text((tx, 738), "横置自动播放 · 轻倾或滑动换碟", fill=mid_gray, font=f_small)
+        ui_draw.text((tx, 736), "横置自动播放 · 轻倾或滑动换碟", fill=0, font=f_small)
+
+    canvas = ui_layer.point(lambda v: 0 if v < 155 else 255, mode="L")
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle([10, 10, w - 11, h - 11], outline=mid_gray, width=2)
+
+    if orient == "landscape":
+        draw.line([(438, 82), (760, 82)], fill=mid_gray, width=2)
+        visible = min(model.album_count, 10)
+        for i in range(visible):
+            dx = 438 + i * 24
+            if i != (model.album_index % max(1, visible)):
+                draw.rectangle([dx, 346, dx + 13, 359], outline=mid_gray, width=2)
+    else:
+        visible = min(model.album_count, 10)
+        for i in range(visible):
+            dx = 60 + i * 26
+            if i != (model.album_index % max(1, visible)):
+                draw.rectangle([dx, 690, dx + 14, 704], outline=mid_gray, width=2)
+
+    canvas.paste(cover, (cx, cy))
+    draw.rectangle([cx - 1, cy - 1, cx + cover_sz, cy + cover_sz], outline=0, width=2)
 
     return _quantize_gray4_l(canvas) if fmt == "gray4" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 

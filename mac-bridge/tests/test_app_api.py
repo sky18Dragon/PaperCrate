@@ -157,3 +157,27 @@ def test_ws_commands_and_dual_mode_arbitration(tmp_path):
     ctrl.handle_command({"action": "pause"})
     assert mirror.commands[-1] == "pause"
     assert ctrl.state.playing is False
+
+
+def test_portrait_select_and_play_restart_when_resume_false(tmp_path):
+    client, ctrl, _, player = _make_client(tmp_path)
+
+    # Selecting in portrait mode loads album in paused state without starting playback
+    st = ctrl.handle_command({"action": "select_album", "shelf": "crate", "album_index": 0, "posture": "portrait"})
+    assert st["mode"] == "album_player"
+    assert st["playing"] is False
+    assert player.playing is False
+
+    # Rotating to landscape sends play and starts the selected album cleanly
+    st = ctrl.handle_command({"action": "play", "shelf": "crate", "album_index": 0, "posture": "landscape"})
+    assert st["mode"] == "album_player"
+    assert st["playing"] is True
+    assert player.playing is True
+
+    # If underlying afplay died/stopped (resume returns False), play must re-start album
+    player.resume = lambda: False
+    player.playing = False
+    ctrl.state.playing = False
+    st = ctrl.handle_command({"action": "play", "shelf": "crate", "album_index": 0, "posture": "landscape"})
+    assert st["playing"] is True
+    assert player.playing is True

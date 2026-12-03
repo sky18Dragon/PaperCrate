@@ -147,7 +147,7 @@
       "devices/reterminal-sticky/targets/examples/epd_hello/main/drivers/sticky_touch.c": "5395a1364ed07fd6a1d1a975abcc3c71b4fb1bce39d3fe5345b03e346dd93516",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/drivers/sticky_touch.h": "c54da63bdfbd469511100da64748b755df8524cd31728374addc48b4cdd9ade0",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/idf_component.yml": "a1ac7e0cc9e665de3fad35d17619a9285f2f9a93527e7359d3599ef9e16577f4",
-      "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "f886dadedd704b384363b88c952ba48eed6300c33eab0eb9682e7422a5b4d237",
+      "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "18b4f3b68a449c2e024cc710c9a00c717b03d8c40cfc43a5b4cf5513edb6fd2d",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.c": "bb541a7a9500c5eb7b873081f01c115987aa58b4a6180209ba99f676207fffb3",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.h": "989270529e015e42bc90bd27b6247bf37d96c3d0c35efca07426a65d75a38a15",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.c": "bdfc317f58b07d4be0b0b7eeddc2e27a7313f22719b7511137a29538f54aa29c",
@@ -214,7 +214,7 @@
     "devices/reterminal-sticky/targets/examples/epd_hello/main/drivers/sticky_touch.c": "5395a1364ed07fd6a1d1a975abcc3c71b4fb1bce39d3fe5345b03e346dd93516",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/drivers/sticky_touch.h": "c54da63bdfbd469511100da64748b755df8524cd31728374addc48b4cdd9ade0",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/idf_component.yml": "a1ac7e0cc9e665de3fad35d17619a9285f2f9a93527e7359d3599ef9e16577f4",
-    "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "f886dadedd704b384363b88c952ba48eed6300c33eab0eb9682e7422a5b4d237",
+    "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "18b4f3b68a449c2e024cc710c9a00c717b03d8c40cfc43a5b4cf5513edb6fd2d",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.c": "bb541a7a9500c5eb7b873081f01c115987aa58b4a6180209ba99f676207fffb3",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.h": "989270529e015e42bc90bd27b6247bf37d96c3d0c35efca07426a65d75a38a15",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.c": "bdfc317f58b07d4be0b0b7eeddc2e27a7313f22719b7511137a29538f54aa29c",
@@ -377,7 +377,7 @@
     "version": "ESP-IDF v6.0.2"
   },
   "schema_version": 4,
-  "source_digest": "9de87510df585f290900f6ae21d1da5d3a113adb7a139ad0154bd70f9eeeec86",
+  "source_digest": "6740a2485e040790ca682e26e2ea391bfea0184f7b1197f435ffde70008334ec",
   "target": "esp-idf/reterminal-sticky",
   "variant": null
 }
