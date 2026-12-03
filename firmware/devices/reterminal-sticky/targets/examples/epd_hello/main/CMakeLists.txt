@@ -1,5 +1,21 @@
 idf_component_register(
-    SRCS "main.c"
-    INCLUDE_DIRS "."
-    REQUIRES bsp esp_psram esp_driver_gpio esp_driver_spi esp_driver_i2c esp_timer spi_flash
+    SRCS
+        "main.c"
+        "core/posture_fsm.c"
+        "drivers/sticky_power.c"
+        "drivers/sticky_i2c1.c"
+        "drivers/sticky_touch.c"
+        "ui/epd_canvas.c"
+    INCLUDE_DIRS
+        "."
+        "core"
+        "drivers"
+        "ui"
+    REQUIRES
+        bsp
+        esp_psram
+        esp_driver_gpio
+        esp_driver_spi
+        esp_driver_i2c
+        esp_timer
 )
