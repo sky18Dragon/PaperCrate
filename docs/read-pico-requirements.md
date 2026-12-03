@@ -51,7 +51,7 @@ Upstream Firmware Baseline: `MindReset/read_pico_firmware@6a247cc94420b85c650b32
 
 - **PMU Read Failure**: Display battery as unknown (`--` / omitted); never fabricate `0%` or `100%`.
 - **Bridge Offline**: Retain the last valid album framebuffer with an `OFFLINE` status indicator; on reconnect, sync current state without replaying stale playback commands.
-- **Profile Mismatch**: At startup, check `GET /api/health` `capabilities.profiles` for `read-pico-v1`. If missing/incompatible, render a clear error state and refuse to fetch or blit Sticky frames.
+- **Profile Mismatch**: At startup, check `GET /api/health` `profiles` (and optionally `GET /api/capabilities`) for `read-pico-v1`. If missing/incompatible, render a clear error state and refuse to fetch or blit Sticky frames.
 
 ---
 

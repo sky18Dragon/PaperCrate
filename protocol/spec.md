@@ -113,7 +113,7 @@ Supported `action` values:
 
 ## 4. HTTP Endpoints
 
-- `GET /api/health` →
+- `GET /api/health` → compact payload (stays well under Sticky's 1024-byte RX buffer):
   ```json
   {
     "ok": true,
@@ -123,25 +123,33 @@ Supported `action` values:
     "auth": true,
     "crate_count": 24,
     "protocol_version": 2,
-    "capabilities": {
-      "protocol_version": 2,
-      "default_profile": "reterminal-sticky-v1",
-      "profiles": {
-        "reterminal-sticky-v1": {
-          "wire_size": [480, 800],
-          "logical_sizes": {"portrait": [480, 800], "landscape": [800, 480]},
-          "formats": {"mono": {"bytes": 48000, "stride": 60, "bpp": 1}, "gray4": {"bytes": 96000, "stride": 120, "bpp": 2}},
-          "default_fmt": "gray4"
-        },
-        "read-pico-v1": {
-          "wire_size": [1216, 684],
-          "logical_sizes": {"portrait": [684, 1216], "landscape": [1216, 684]},
-          "formats": {"mono": {"bytes": 103968, "stride": 152, "bpp": 1}, "gray16": {"bytes": 415872, "stride": 608, "bpp": 4}},
-          "default_fmt": "gray16"
-        }
-      }
-    },
+    "profiles": ["reterminal-sticky-v1", "read-pico-v1"],
     "state": { "...": "..." }
+  }
+  ```
+- `GET /api/capabilities` → full display profile descriptors:
+  ```json
+  {
+    "protocol_version": 2,
+    "default_profile": "reterminal-sticky-v1",
+    "profiles": {
+      "reterminal-sticky-v1": {
+        "label": "Seeed reTerminal Sticky 3.97\"",
+        "wire_size": [480, 800],
+        "logical_sizes": {"portrait": [480, 800], "landscape": [800, 480]},
+        "formats": {"mono": {"bytes": 48000, "stride": 60, "bpp": 1}, "gray4": {"bytes": 96000, "stride": 120, "bpp": 2}},
+        "default_fmt": "gray4",
+        "packing_version": "sticky-v1"
+      },
+      "read-pico-v1": {
+        "label": "MindReset Read Pico 4.7\"",
+        "wire_size": [1216, 684],
+        "logical_sizes": {"portrait": [684, 1216], "landscape": [1216, 684]},
+        "formats": {"mono": {"bytes": 103968, "stride": 152, "bpp": 1}, "gray16": {"bytes": 415872, "stride": 608, "bpp": 4}},
+        "default_fmt": "gray16",
+        "packing_version": "pico-v1"
+      }
+    }
   }
   ```
 - `GET /api/shelf?kind=crate` → JSON array of album metadata (`index`, `id`, `name`, `artist`, `track_count`, `publish_time`, `cover_hash`).

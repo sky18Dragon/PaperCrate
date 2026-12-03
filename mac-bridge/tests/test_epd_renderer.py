@@ -1,16 +1,30 @@
+import pytest
 from PIL import Image
 
 from papercrate.epd_renderer import (
     BSP_H,
     BSP_W,
+    DEFAULT_PROFILE,
     GRAY4_BYTES,
     MONO_BYTES,
+    PICO_GRAY16_BYTES,
+    PICO_GRAY16_STRIDE,
+    PICO_MONO_BYTES,
+    PICO_MONO_STRIDE,
+    PICO_PROFILE,
+    PICO_WIRE_H,
+    PICO_WIRE_W,
     RenderModel,
+    clear_render_cache,
     orient_to_bsp,
+    orient_to_wire,
+    pack_gray16_pico,
     pack_gray4_96k,
     pack_mono_48k,
+    pack_mono_wire,
     render_bsp_payload,
     render_card_image,
+    validate_profile_format,
 )
 
 
@@ -128,3 +142,94 @@ def test_render_portrait_record_sleeve_gray4_and_mono():
     img_m = render_card_image(model, orient="portrait", fmt="mono")
     assert img_m.size == (480, 800)
     assert set(img_m.getdata()).issubset({0, 255})
+
+
+def test_pico_orient_to_wire_matches_epdiy_inverted_portrait():
+    # Landscape 1216x684 is identity
+    land = Image.new("L", (PICO_WIRE_W, PICO_WIRE_H), 255)
+    land.putpixel((0, 0), 0)
+    land.putpixel((1215, 683), 85)
+    wire_land = orient_to_wire(land, "landscape", profile=PICO_PROFILE)
+    assert wire_land.size == (PICO_WIRE_W, PICO_WIRE_H)
+    assert wire_land.getpixel((0, 0)) == 0
+    assert wire_land.getpixel((1215, 683)) == 85
+
+    # Portrait 684x1216 matches epdiy EPD_ROT_INVERTED_PORTRAIT:
+    # wire_x = py, wire_y = 683 - px
+    port = Image.new("L", (PICO_WIRE_H, PICO_WIRE_W), 255)
+    port.putpixel((0, 0), 0)       # -> (0, 683)
+    port.putpixel((683, 0), 34)    # -> (0, 0)
+    port.putpixel((0, 1215), 68)   # -> (1215, 683)
+    port.putpixel((683, 1215), 170)  # -> (1215, 0)
+    wire_port = orient_to_wire(port, "portrait", profile=PICO_PROFILE)
+    assert wire_port.size == (PICO_WIRE_W, PICO_WIRE_H)
+    assert wire_port.getpixel((0, 683)) == 0
+    assert wire_port.getpixel((0, 0)) == 34
+    assert wire_port.getpixel((1215, 683)) == 68
+    assert wire_port.getpixel((1215, 0)) == 170
+
+
+def test_pico_pack_mono_and_gray16_nibble_order():
+    # 1bpp MSB-first, stride 152, 103968 bytes
+    mono_img = Image.new("L", (PICO_WIRE_W, PICO_WIRE_H), 255)
+    mono_img.putpixel((0, 0), 0)  # MSB of byte 0 -> 0x7F
+    mono_img.putpixel((7, 1), 0)  # LSB of row 1 byte 0 -> 0xFE
+    mono_raw = pack_mono_wire(mono_img, profile=PICO_PROFILE)
+    assert len(mono_raw) == PICO_MONO_BYTES
+    assert mono_raw[0] == 0x7F
+    assert mono_raw[PICO_MONO_STRIDE] == 0xFE
+    assert mono_raw[1] == 0xFF
+
+    # 4bpp gray16, stride 608, 415872 bytes:
+    # even x in low nibble [3:0], odd x in high nibble [7:4], 0=black..15=white
+    gray_img = Image.new("L", (PICO_WIRE_W, PICO_WIRE_H), 255)
+    gray_img.putpixel((0, 0), 0 * 17)    # even x=0 -> low nibble 0x0
+    gray_img.putpixel((1, 0), 10 * 17)   # odd  x=1 -> high nibble 0xA -> byte[0] = 0xA0
+    gray_img.putpixel((2, 1), 3 * 17)    # even x=2 -> low nibble 0x3
+    gray_img.putpixel((3, 1), 15 * 17)   # odd  x=3 -> high nibble 0xF -> byte[608+1] = 0xF3
+    gray_raw = pack_gray16_pico(gray_img)
+    assert len(gray_raw) == PICO_GRAY16_BYTES
+    assert gray_raw[0] == 0xA0
+    assert gray_raw[PICO_GRAY16_STRIDE + 1] == 0xF3
+    assert gray_raw[1] == 0xFF
+
+
+def test_pico_render_and_cache_isolation():
+    clear_render_cache()
+    model = RenderModel(
+        album_name="范特西",
+        track_title="爱在西元前",
+        artist="周杰伦",
+        playing=True,
+        album_index=1,
+        album_count=14,
+        track_index=2,
+        track_count=10,
+        publish_time=1000483200000,
+        battery_pct=None,
+        ext_power=False,
+    )
+    img_land = render_card_image(model, orient="landscape", fmt="gray16", profile=PICO_PROFILE)
+    assert img_land.size == (1216, 684)
+    allowed_16 = {i * 17 for i in range(16)}
+    assert set(img_land.getdata()).issubset(allowed_16)
+
+    img_port = render_card_image(model, orient="portrait", fmt="gray16", profile=PICO_PROFILE)
+    assert img_port.size == (684, 1216)
+    assert set(img_port.getdata()).issubset(allowed_16)
+
+    sticky_mono = render_bsp_payload(model, orient="portrait", fmt="mono", profile=DEFAULT_PROFILE)
+    pico_mono = render_bsp_payload(model, orient="portrait", fmt="mono", profile=PICO_PROFILE)
+    pico_gray = render_bsp_payload(model, orient="landscape", fmt="gray16", profile=PICO_PROFILE)
+    assert len(sticky_mono) == MONO_BYTES
+    assert len(pico_mono) == PICO_MONO_BYTES
+    assert len(pico_gray) == PICO_GRAY16_BYTES
+
+
+def test_profile_and_format_validation():
+    with pytest.raises(ValueError):
+        validate_profile_format("unknown-device-v1", "mono")
+    with pytest.raises(ValueError):
+        validate_profile_format(PICO_PROFILE, "gray4")
+    with pytest.raises(ValueError):
+        validate_profile_format(DEFAULT_PROFILE, "gray16")
