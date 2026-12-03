@@ -9,9 +9,11 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mini_json.h"
 #include "nvs.h"
@@ -23,29 +25,51 @@ static const char *TAG = "sticky_wifi";
 #define WIFI_CONNECTED_BIT  BIT0
 #define WIFI_FAIL_BIT       BIT1
 #define MAX_STA_RETRIES     3
+#define MAX_SCAN_RECORDS    32
+#define MAX_CACHE_APS       20
+#define SCAN_JSON_CAP       2048
 
 static bool s_stack_ready;
 static EventGroupHandle_t s_evt_grp;
+static SemaphoreHandle_t s_scan_mux;
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static int s_retries;
+static bool s_sta_connecting;
 static bool s_connected;
 static char s_ip_str[20] = "0.0.0.0";
+
+static char s_scan_cache_json[SCAN_JSON_CAP] = "[]";
+static int s_scan_ap_count;
+static volatile bool s_scan_in_progress;
+static volatile bool s_scan_done_pending;
+static int64_t s_async_scan_t0;
+
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+} ap_summary_t;
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (s_sta_connecting) {
+            esp_wifi_connect();
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_connected = false;
         snprintf(s_ip_str, sizeof(s_ip_str), "0.0.0.0");
-        if (s_retries < MAX_STA_RETRIES) {
-            s_retries++;
-            ESP_LOGW(TAG, "STA disconnected, retry %d/%d", s_retries, MAX_STA_RETRIES);
-            esp_wifi_connect();
-        } else if (s_evt_grp) {
-            xEventGroupSetBits(s_evt_grp, WIFI_FAIL_BIT);
+        if (s_sta_connecting) {
+            if (s_retries < MAX_STA_RETRIES) {
+                s_retries++;
+                ESP_LOGW(TAG, "STA disconnected, retry %d/%d", s_retries, MAX_STA_RETRIES);
+                esp_wifi_connect();
+            } else if (s_evt_grp) {
+                xEventGroupSetBits(s_evt_grp, WIFI_FAIL_BIT);
+            }
         }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        s_scan_done_pending = true;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
         snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&event->ip_info.ip));
@@ -69,6 +93,7 @@ static esp_err_t ensure_wifi_stack(void)
     s_sta_netif = esp_netif_create_default_wifi_sta();
     s_ap_netif = esp_netif_create_default_wifi_ap();
     s_evt_grp = xEventGroupCreate();
+    s_scan_mux = xSemaphoreCreateMutex();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -77,6 +102,79 @@ static esp_err_t ensure_wifi_stack(void)
 
     s_stack_ready = true;
     return ESP_OK;
+}
+
+static int cmp_ap_rssi_desc(const void *a, const void *b)
+{
+    const ap_summary_t *pa = (const ap_summary_t *)a;
+    const ap_summary_t *pb = (const ap_summary_t *)b;
+    return (int)pb->rssi - (int)pa->rssi;
+}
+
+static void build_scan_cache_locked(void)
+{
+    uint16_t ap_num = MAX_SCAN_RECORDS;
+    wifi_ap_record_t *recs = calloc(MAX_SCAN_RECORDS, sizeof(wifi_ap_record_t));
+    ap_summary_t *uniq = calloc(MAX_SCAN_RECORDS, sizeof(ap_summary_t));
+    if (!recs || !uniq) {
+        free(recs);
+        free(uniq);
+        return;
+    }
+
+    if (esp_wifi_scan_get_ap_records(&ap_num, recs) != ESP_OK) {
+        ap_num = 0;
+    }
+
+    int uniq_cnt = 0;
+    for (uint16_t i = 0; i < ap_num; i++) {
+        if (recs[i].ssid[0] == '\0') continue;
+        char safe[33] = {0};
+        size_t j = 0;
+        for (size_t k = 0; k < 32 && recs[i].ssid[k] && j + 1 < sizeof(safe); k++) {
+            char c = (char)recs[i].ssid[k];
+            if (c == '"' || c == '\\' || (unsigned char)c < 0x20) continue;
+            safe[j++] = c;
+        }
+        if (safe[0] == '\0') continue;
+
+        int found = -1;
+        for (int u = 0; u < uniq_cnt; u++) {
+            if (strcmp(uniq[u].ssid, safe) == 0) {
+                found = u;
+                break;
+            }
+        }
+        if (found >= 0) {
+            if (recs[i].rssi > uniq[found].rssi) {
+                uniq[found].rssi = recs[i].rssi;
+            }
+        } else if (uniq_cnt < MAX_SCAN_RECORDS) {
+            snprintf(uniq[uniq_cnt].ssid, sizeof(uniq[uniq_cnt].ssid), "%s", safe);
+            uniq[uniq_cnt].rssi = recs[i].rssi;
+            uniq_cnt++;
+        }
+    }
+
+    if (uniq_cnt > 1) {
+        qsort(uniq, (size_t)uniq_cnt, sizeof(ap_summary_t), cmp_ap_rssi_desc);
+    }
+    if (uniq_cnt > MAX_CACHE_APS) {
+        uniq_cnt = MAX_CACHE_APS;
+    }
+
+    size_t pos = 0;
+    pos += (size_t)snprintf(s_scan_cache_json + pos, SCAN_JSON_CAP - pos, "[");
+    for (int i = 0; i < uniq_cnt && pos + 64 < SCAN_JSON_CAP; i++) {
+        pos += (size_t)snprintf(s_scan_cache_json + pos, SCAN_JSON_CAP - pos,
+                                "%s{\"ssid\":\"%s\",\"rssi\":%d}",
+                                (i == 0) ? "" : ",", uniq[i].ssid, uniq[i].rssi);
+    }
+    snprintf(s_scan_cache_json + pos, SCAN_JSON_CAP - pos, "]");
+    s_scan_ap_count = uniq_cnt;
+
+    free(recs);
+    free(uniq);
 }
 
 esp_err_t sticky_wifi_init_nvs(void)
@@ -156,6 +254,7 @@ esp_err_t sticky_wifi_connect(const sticky_wifi_cfg_t *cfg, bool ext_power)
     xEventGroupClearBits(s_evt_grp, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
     s_retries = 0;
     s_connected = false;
+    s_sta_connecting = true;
 
     wifi_config_t sta_cfg = {0};
     strncpy((char *)sta_cfg.sta.ssid, cfg->ssid, sizeof(sta_cfg.sta.ssid) - 1);
@@ -175,6 +274,7 @@ esp_err_t sticky_wifi_connect(const sticky_wifi_cfg_t *cfg, bool ext_power)
         pdFALSE,
         pdMS_TO_TICKS(15000));
 
+    s_sta_connecting = false;
     if (bits & WIFI_CONNECTED_BIT) {
         return ESP_OK;
     }
@@ -197,81 +297,117 @@ void sticky_wifi_get_ip(char *buf, size_t len)
 
 static const sticky_wifi_cfg_t *s_portal_existing;
 
-static const char PORTAL_HTML_HEAD[] =
-    "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
-    "<title>PaperCrate Wi-Fi Setup</title>"
-    "<style>body{font-family:-apple-system,sans-serif;max-width:440px;margin:24px auto;padding:0 16px;color:#111}"
-    "input,select,button{width:100%;box-sizing:border-box;padding:10px;margin:6px 0 14px;font-size:16px;border:1px solid #bbb;border-radius:8px}"
-    "button{background:#111;color:#fff;border:0;font-weight:600}h2{margin-bottom:4px}.hint{color:#666;font-size:13px;margin-bottom:16px}</style>"
-    "</head><body><h2>PaperCrate 配网</h2>"
-    "<div class='hint'>仅支持 2.4 GHz Wi-Fi · 请同时填写 Mac 后台 IP</div>"
-    "<form method='POST' action='/save'>"
-    "<label>附近 Wi-Fi（可选）</label>"
-    "<select id='apList' onchange=\"if(this.value)document.getElementById('ssid').value=this.value\"><option value=''>正在扫描...</option></select>"
-    "<label>2.4 GHz Wi-Fi 名称 (SSID)</label>"
-    "<input id='ssid' name='ssid' required value='";
-
-static const char PORTAL_HTML_MID[] =
-    "'/><label>Wi-Fi 密码（开放网络留空）</label><input name='pass' type='password' value=''/>"
-    "<label>Mac Bridge 局域网 IP</label><input name='host' required placeholder='例如 192.168.1.100' value='";
-
-static const char PORTAL_HTML_TAIL[] =
-    "'/><label>端口</label><input name='port' type='number' value='8787'/>"
-    "<button type='submit'>保存并重启连接</button></form>"
-    "<script>fetch('/scan').then(r=>r.json()).then(list=>{"
-    "const s=document.getElementById('apList');"
-    "s.innerHTML='<option value=\"\">-- 选择扫描到的 Wi-Fi --</option>'+list.map(x=>`<option value=\"${x.ssid}\">${x.ssid} (${x.rssi} dBm)</option>`).join('');"
-    "}).catch(()=>{});</script></body></html>";
+static void escape_html_attr(const char *src, char *dst, size_t dst_cap)
+{
+    size_t i = 0;
+    while (src && *src && i + 1 < dst_cap) {
+        char c = *src++;
+        if (c == '\'' || c == '"' || c == '<' || c == '>' || c == '&') continue;
+        dst[i++] = c;
+    }
+    dst[i] = '\0';
+}
 
 static esp_err_t portal_root_handler(httpd_req_t *req)
 {
-    const char *def_ssid = (s_portal_existing && s_portal_existing->ssid[0]) ? s_portal_existing->ssid : "";
-    const char *def_host = (s_portal_existing && s_portal_existing->host[0]) ? s_portal_existing->host : "";
+    char def_ssid[40] = {0};
+    char def_host[72] = {0};
+    uint16_t def_port = 8787;
+    if (s_portal_existing) {
+        escape_html_attr(s_portal_existing->ssid, def_ssid, sizeof(def_ssid));
+        escape_html_attr(s_portal_existing->host, def_host, sizeof(def_host));
+        if (s_portal_existing->port > 0) def_port = s_portal_existing->port;
+    }
+
+    char *html = calloc(1, 4096);
+    if (!html) return httpd_resp_send_500(req);
+
+    int len = snprintf(
+        html, 4096,
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
+        "<title>PaperCrate Wi-Fi Setup</title>"
+        "<style>body{font-family:-apple-system,sans-serif;max-width:440px;margin:20px auto;padding:0 16px;color:#111}"
+        "input,select,button{width:100%%;box-sizing:border-box;padding:10px;margin:6px 0 12px;font-size:16px;border:1px solid #bbb;border-radius:8px}"
+        "button{background:#111;color:#fff;border:0;font-weight:600;cursor:pointer}"
+        "button.sec{background:#f2f2f2;color:#111;border:1px solid #ccc;width:auto;padding:8px 12px;font-size:14px;margin:0}"
+        ".row{display:flex;gap:8px;align-items:center;margin:6px 0 12px}.row select{margin:0;flex:1}"
+        ".chk{display:flex;align-items:center;gap:8px;font-size:14px;color:#444;margin:-6px 0 12px}.chk input{width:auto;margin:0}"
+        "h2{margin-bottom:4px}.hint{color:#666;font-size:13px;margin-bottom:14px}</style></head><body>"
+        "<h2>PaperCrate 配网</h2>"
+        "<div class='hint'>仅支持 2.4 GHz Wi-Fi · 请同时填写 Mac 后台 IP</div>"
+        "<form method='POST' action='/save'>"
+        "<label>附近 Wi-Fi（<span id='scanStatus'>加载中...</span>）</label>"
+        "<div class='row'><select id='apList' onchange=\"if(this.value)document.getElementById('ssid').value=this.value\">"
+        "<option value=''>-- 选择或下方手动输入 --</option></select>"
+        "<button type='button' class='sec' onclick='refreshScan()'>重新扫描</button></div>"
+        "<label>2.4 GHz Wi-Fi 名称 (SSID)</label>"
+        "<input id='ssid' name='ssid' required placeholder='输入或从上方选择 Wi-Fi 名称' value='%s'/>"
+        "<label>Wi-Fi 密码（开放网络留空）</label>"
+        "<input id='pass' name='pass' type='password' placeholder='输入 Wi-Fi 密码' value=''/>"
+        "<label class='chk'><input type='checkbox' onchange=\"document.getElementById('pass').type=this.checked?'text':'password'\"/>显示密码</label>"
+        "<label>Mac Bridge 局域网 IP</label>"
+        "<input id='host' name='host' required placeholder='例如 192.168.11.153' value='%s'/>"
+        "<label>端口</label>"
+        "<input id='port' name='port' type='number' value='%u'/>"
+        "<button type='submit'>保存并重启连接</button></form>"
+        "<script>"
+        "function renderAps(d){"
+        "const s=document.getElementById('apList'),st=document.getElementById('scanStatus'),cur=s.value;"
+        "const aps=d.aps||[];"
+        "st.textContent=d.scanning?'扫描中...':('已发现 '+aps.length+' 个网络');"
+        "s.innerHTML='<option value=\"\">-- 选择扫描到的 Wi-Fi --</option>'+aps.map(x=>`<option value=\"${x.ssid}\">${x.ssid} (${x.rssi} dBm)</option>`).join('');"
+        "if(cur)s.value=cur;"
+        "if(d.scanning)setTimeout(()=>loadScan(false),500);"
+        "}"
+        "function loadScan(ref){fetch(ref?'/scan?refresh=1':'/scan').then(r=>r.json()).then(renderAps).catch(()=>{document.getElementById('scanStatus').textContent='加载失败，可手动输入';});}"
+        "function refreshScan(){document.getElementById('scanStatus').textContent='扫描中...';loadScan(true);}"
+        "loadScan(false);"
+        "</script></body></html>",
+        def_ssid, def_host, def_port);
 
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_sendstr_chunk(req, PORTAL_HTML_HEAD);
-    httpd_resp_sendstr_chunk(req, def_ssid);
-    httpd_resp_sendstr_chunk(req, PORTAL_HTML_MID);
-    httpd_resp_sendstr_chunk(req, def_host);
-    httpd_resp_sendstr_chunk(req, PORTAL_HTML_TAIL);
-    httpd_resp_sendstr_chunk(req, NULL);
-    return ESP_OK;
+    esp_err_t res = (len > 0 && len < 4096) ? httpd_resp_send(req, html, len) : httpd_resp_send_500(req);
+    free(html);
+    return res;
 }
 
 static esp_err_t portal_scan_handler(httpd_req_t *req)
 {
-    wifi_scan_config_t sc = {.show_hidden = false};
-    esp_wifi_scan_start(&sc, true);
-    uint16_t ap_num = 16;
-    wifi_ap_record_t recs[16];
-    if (esp_wifi_scan_get_ap_records(&ap_num, recs) != ESP_OK) {
-        ap_num = 0;
+    char query[64] = {0};
+    bool want_refresh = false;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        if (strstr(query, "refresh=1") != NULL) {
+            want_refresh = true;
+        }
     }
 
-    char *json = calloc(1, 2048);
-    if (!json) return httpd_resp_send_500(req);
-    size_t pos = 0;
-    pos += (size_t)snprintf(json + pos, 2048 - pos, "[");
-    bool first = true;
-    for (uint16_t i = 0; i < ap_num && pos < 1900; i++) {
-        if (recs[i].ssid[0] == '\0') continue;
-        char safe[33] = {0};
-        size_t j = 0;
-        for (size_t k = 0; recs[i].ssid[k] && j + 1 < sizeof(safe); k++) {
-            char c = (char)recs[i].ssid[k];
-            if (c == '"' || c == '\\') continue;
-            safe[j++] = c;
+    if (want_refresh && !s_scan_in_progress) {
+        wifi_scan_config_t sc = {
+            .show_hidden = false,
+            .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+            .scan_time = {.active = {.min = 30, .max = 60}},
+            .home_chan_dwell_time = 30,
+        };
+        s_scan_done_pending = false;
+        s_async_scan_t0 = esp_timer_get_time();
+        if (esp_wifi_scan_start(&sc, false) == ESP_OK) {
+            s_scan_in_progress = true;
         }
-        pos += (size_t)snprintf(json + pos, 2048 - pos, "%s{\"ssid\":\"%s\",\"rssi\":%d}",
-                                first ? "" : ",", safe, recs[i].rssi);
-        first = false;
     }
-    snprintf(json + pos, 2048 - pos, "]");
+
+    char *resp = calloc(1, SCAN_JSON_CAP + 48);
+    if (!resp) return httpd_resp_send_500(req);
+
+    xSemaphoreTake(s_scan_mux, portMAX_DELAY);
+    int len = snprintf(resp, SCAN_JSON_CAP + 48, "{\"scanning\":%s,\"aps\":%s}",
+                       s_scan_in_progress ? "true" : "false", s_scan_cache_json);
+    xSemaphoreGive(s_scan_mux);
+
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr(req, json);
-    free(json);
-    return ESP_OK;
+    esp_err_t res = (len > 0) ? httpd_resp_send(req, resp, len) : httpd_resp_send_500(req);
+    free(resp);
+    return res;
 }
 
 static void extract_form_field(const char *body, const char *key, char *out, size_t out_cap)
@@ -351,6 +487,30 @@ void sticky_wifi_start_portal(const sticky_wifi_cfg_t *existing)
     s_portal_existing = existing;
     ESP_ERROR_CHECK(ensure_wifi_stack());
 
+    /* Fast STA pre-scan before starting SoftAP so AP list is ready immediately with zero APSTA stall. */
+    s_sta_connecting = false;
+    s_scan_in_progress = false;
+    s_scan_done_pending = false;
+
+    esp_wifi_stop();
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    int64_t t0 = esp_timer_get_time();
+    wifi_scan_config_t pre_sc = {
+        .show_hidden = false,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time = {.active = {.min = 30, .max = 60}},
+    };
+    if (esp_wifi_scan_start(&pre_sc, true) == ESP_OK) {
+        xSemaphoreTake(s_scan_mux, portMAX_DELAY);
+        build_scan_cache_locked();
+        xSemaphoreGive(s_scan_mux);
+        s_scan_done_pending = false;
+        ESP_LOGI(TAG, "Fast STA pre-scan found %d unique APs in %d ms",
+                 s_scan_ap_count, (int)((esp_timer_get_time() - t0) / 1000));
+    }
+
     wifi_config_t ap_cfg = {
         .ap = {
             .ssid = "PaperCrate-Setup",
@@ -361,7 +521,7 @@ void sticky_wifi_start_portal(const sticky_wifi_cfg_t *existing)
         },
     };
 
-    esp_wifi_stop();
+    ESP_ERROR_CHECK(esp_wifi_stop());
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -383,6 +543,17 @@ void sticky_wifi_start_portal(const sticky_wifi_cfg_t *existing)
 
     ESP_LOGI(TAG, "SoftAP 'PaperCrate-Setup' active at http://192.168.4.1");
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (s_scan_done_pending) {
+            s_scan_done_pending = false;
+            if (s_scan_in_progress) {
+                xSemaphoreTake(s_scan_mux, portMAX_DELAY);
+                build_scan_cache_locked();
+                xSemaphoreGive(s_scan_mux);
+                s_scan_in_progress = false;
+                ESP_LOGI(TAG, "Async APSTA scan finished: %d unique APs in %d ms",
+                         s_scan_ap_count, (int)((esp_timer_get_time() - s_async_scan_t0) / 1000));
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

@@ -150,7 +150,7 @@
       "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "f886dadedd704b384363b88c952ba48eed6300c33eab0eb9682e7422a5b4d237",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.c": "bb541a7a9500c5eb7b873081f01c115987aa58b4a6180209ba99f676207fffb3",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.h": "989270529e015e42bc90bd27b6247bf37d96c3d0c35efca07426a65d75a38a15",
-      "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.c": "c06311ea0cda2e4a1f2c1110df434fa0349d1323c7ef625d3b36535a942c3b32",
+      "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.c": "bdfc317f58b07d4be0b0b7eeddc2e27a7313f22719b7511137a29538f54aa29c",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.h": "a931917f82b38af69f353c829c7f01bc904ab237c9e6c35179fa93549213b588",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/ui/epd_canvas.c": "83162e2860248fd8341182d1d066dfc65ffc6138506f4b44a42a1c116e3850c6",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/ui/epd_canvas.h": "668f30c6c588daf57932f725ba4dea98691340b74f825666ceb55f6922b32c73",
@@ -217,7 +217,7 @@
     "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "f886dadedd704b384363b88c952ba48eed6300c33eab0eb9682e7422a5b4d237",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.c": "bb541a7a9500c5eb7b873081f01c115987aa58b4a6180209ba99f676207fffb3",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/net/bridge_client.h": "989270529e015e42bc90bd27b6247bf37d96c3d0c35efca07426a65d75a38a15",
-    "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.c": "c06311ea0cda2e4a1f2c1110df434fa0349d1323c7ef625d3b36535a942c3b32",
+    "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.c": "bdfc317f58b07d4be0b0b7eeddc2e27a7313f22719b7511137a29538f54aa29c",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/net/sticky_wifi.h": "a931917f82b38af69f353c829c7f01bc904ab237c9e6c35179fa93549213b588",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/ui/epd_canvas.c": "83162e2860248fd8341182d1d066dfc65ffc6138506f4b44a42a1c116e3850c6",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/ui/epd_canvas.h": "668f30c6c588daf57932f725ba4dea98691340b74f825666ceb55f6922b32c73",
@@ -377,7 +377,7 @@
     "version": "ESP-IDF v6.0.2"
   },
   "schema_version": 4,
-  "source_digest": "d11d4fa18344517e391df17a06c1248154aeebf34215f7630f8b19766756f7fc",
+  "source_digest": "9de87510df585f290900f6ae21d1da5d3a113adb7a139ad0154bd70f9eeeec86",
   "target": "esp-idf/reterminal-sticky",
   "variant": null
 }
