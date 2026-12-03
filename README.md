@@ -24,7 +24,7 @@ An e-ink desktop music frame and personal record shelf for **Seeed Studio reTerm
 ### 1. Start the Mac Companion Service
 
 ```bash
-cd /Users/zhanghuilong/.gemini/antigravity/scratch/PaperCrate
+cd /Users/zhanghuilong/Documents/PaperCrate
 ./mac-bridge/run.sh
 ```
 
