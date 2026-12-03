@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const api = require('./node_modules/@neteasecloudmusicapienhanced/api');
+const generateConfig = require('./node_modules/@neteasecloudmusicapienhanced/api/generateConfig.js');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.NCM_API_PORT || 8788);
@@ -112,10 +113,31 @@ async function handleRequest(req, res) {
     const id = url.searchParams.get('id') || '';
     const level = url.searchParams.get('level') || 'standard';
     if (!id) return sendJson(res, 400, { error: 'Missing song id' });
-    const r = await api.song_url_v1({ id, level, ...(cookie ? { cookie } : {}) });
-    const item = Array.isArray(r.body?.data) ? r.body.data[0] : null;
+
+    const authOpt = cookie ? { cookie } : {};
+    let item = null;
+    let lastCode = 0;
+
+    try {
+      const r = await api.song_url({ id, br: 320000, ...authOpt });
+      item = Array.isArray(r.body?.data) ? r.body.data[0] : null;
+      lastCode = r.body?.code || 0;
+    } catch (err) {
+      console.error('[ncm-api] song_url error:', id, err?.body?.msg || err?.message || err);
+    }
+
     if (!item || !item.url) {
-      return sendJson(res, 404, { error: 'Track audio URL unavailable', code: r.body?.code || 0 });
+      try {
+        const r = await api.song_url_v1({ id, level, ...authOpt });
+        item = Array.isArray(r.body?.data) ? r.body.data[0] : null;
+        lastCode = r.body?.code || lastCode;
+      } catch (err) {
+        console.error('[ncm-api] song_url_v1 fallback error:', id, err?.body?.msg || err?.message || err);
+      }
+    }
+
+    if (!item || !item.url) {
+      return sendJson(res, 404, { error: 'Track audio URL unavailable', code: lastCode });
     }
     return sendJson(res, 200, {
       url: String(item.url),
@@ -131,9 +153,12 @@ const server = http.createServer((req, res) => {
   handleRequest(req, res).catch((err) => {
     const status = Number(err?.status) || 502;
     const message = err?.body?.msg || err?.message || String(err);
+    console.error('[ncm-api] error:', req.url, message);
     sendJson(res, status >= 400 && status < 600 ? status : 502, { error: message });
   });
 });
+
+generateConfig().catch((e) => console.error('[ncm-api] generateConfig warn:', e?.message || e));
 
 server.listen(PORT, HOST, () => {
   console.log(`[ncm-api] listening on http://${HOST}:${PORT}`);

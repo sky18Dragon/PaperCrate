@@ -102,6 +102,7 @@ void app_main(void)
     int offline_misses = 0;
     bool shown_offline = false;
     bool pending_confirm = false;
+    bool initial_posture_synced = false;
     int browse_idx = 0;
     char browse_shelf[16] = "crate";
     uint32_t dwell_ms = 0;
@@ -120,6 +121,7 @@ void app_main(void)
             if (pe == POSTURE_EVT_LANDSCAPE) {
                 landscape = true;
                 pending_confirm = false;
+                ESP_LOGI(TAG, "Posture -> LANDSCAPE (play shelf=%s idx=%d)", bstate.shelf, bstate.album_index);
                 if (bridge_client_send_cmd(&wifi_cfg, "play", bstate.shelf, bstate.album_index,
                                            "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
                     refresh_gray4 = true;
@@ -127,6 +129,7 @@ void app_main(void)
             } else if (pe == POSTURE_EVT_PORTRAIT) {
                 landscape = false;
                 pending_confirm = false;
+                ESP_LOGI(TAG, "Posture -> PORTRAIT (pause)");
                 if (bridge_client_send_cmd(&wifi_cfg, "pause", bstate.shelf, bstate.album_index,
                                            "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
                     refresh_gray4 = true;
@@ -142,6 +145,8 @@ void app_main(void)
                 pending_confirm = true;
                 dwell_ms = 0;
                 refresh_fast_browse = true;
+                ESP_LOGI(TAG, "Tilt %s -> preview idx=%d",
+                         (pe == POSTURE_EVT_TILT_NEXT) ? "NEXT" : "PREV", browse_idx);
             }
         }
 
@@ -158,6 +163,8 @@ void app_main(void)
             pending_confirm = true;
             dwell_ms = 0;
             refresh_fast_browse = true;
+            ESP_LOGI(TAG, "Touch swipe %s -> preview idx=%d",
+                     (te == TOUCH_EVT_SWIPE_LEFT) ? "LEFT" : "RIGHT", browse_idx);
         } else if (te == TOUCH_EVT_TAP && pending_confirm) {
             pending_confirm = false;
             if (bridge_client_send_cmd(&wifi_cfg, "select_album", browse_shelf, browse_idx,
@@ -204,6 +211,22 @@ void app_main(void)
             poll_ms = 0;
             if (bridge_client_poll_health(&wifi_cfg, &bstate) == ESP_OK && bstate.online) {
                 offline_misses = 0;
+                if (!initial_posture_synced) {
+                    initial_posture_synced = true;
+                    if (fsm.stable == POSTURE_LANDSCAPE && !bstate.playing) {
+                        ESP_LOGI(TAG, "Boot landscape sync -> play album %d", bstate.album_index);
+                        if (bridge_client_send_cmd(&wifi_cfg, "play", bstate.shelf, bstate.album_index,
+                                                   "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
+                            refresh_gray4 = true;
+                        }
+                    } else if (fsm.stable == POSTURE_PORTRAIT && bstate.playing) {
+                        ESP_LOGI(TAG, "Boot portrait sync -> pause");
+                        if (bridge_client_send_cmd(&wifi_cfg, "pause", bstate.shelf, bstate.album_index,
+                                                   "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
+                            refresh_gray4 = true;
+                        }
+                    }
+                }
                 if (shown_offline || bstate.frame_ver != last_frame_ver) {
                     shown_offline = false;
                     refresh_gray4 = true;
