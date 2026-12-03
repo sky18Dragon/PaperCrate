@@ -281,6 +281,35 @@ void epd_canvas_render_card(const epd_card_model_t *m)
     }
 }
 
+void epd_canvas_render_setup(bool landscape)
+{
+    memset(s_gray4, 0xFF, BSP_EPD_GRAY4_FRAME_BYTES);
+    memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
+    int w = landscape ? 800 : 480;
+    int h = landscape ? 480 : 800;
+    draw_rect(landscape, 16, 16, w - 32, h - 32, 3, 0);
+    draw_text(landscape, 48, 56, "PAPERCRATE WIFI SETUP", 3, 0, w - 96);
+    fill_rect(landscape, 48, 96, w - 96, 3, 1);
+    draw_text(landscape, 48, 136, "1. JOIN WIFI: PAPERCRATE-SETUP", 2, 0, w - 96);
+    draw_text(landscape, 48, 184, "2. OPEN: HTTP://192.168.4.1", 2, 0, w - 96);
+    draw_text(landscape, 48, 232, "3. ENTER 2.4GHZ WIFI + MAC IP", 2, 1, w - 96);
+    draw_text(landscape, 48, h - 72, "HOLD UP+DOWN 2S TO REOPEN SETUP", 2, 2, w - 96);
+}
+
+void epd_canvas_render_status(bool landscape, const char *headline, const char *line1, const char *line2)
+{
+    memset(s_gray4, 0xFF, BSP_EPD_GRAY4_FRAME_BYTES);
+    memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
+    int w = landscape ? 800 : 480;
+    int h = landscape ? 480 : 800;
+    draw_rect(landscape, 16, 16, w - 32, h - 32, 2, 1);
+    draw_text(landscape, 48, 72, headline, 3, 0, w - 96);
+    fill_rect(landscape, 48, 114, w - 96, 2, 2);
+    draw_text(landscape, 48, 156, line1, 2, 1, w - 96);
+    draw_text(landscape, 48, 204, line2, 2, 2, w - 96);
+    draw_text(landscape, 48, h - 72, "HOLD UP+DOWN 2S FOR WIFI SETUP", 2, 2, w - 96);
+}
+
 void epd_canvas_render_sleep(bool landscape)
 {
     memset(s_gray4, 0xFF, BSP_EPD_GRAY4_FRAME_BYTES);

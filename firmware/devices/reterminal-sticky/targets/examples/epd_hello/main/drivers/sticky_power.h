@@ -19,10 +19,12 @@ typedef enum {
     KEY_EVT_AI_LONG_2S,
     KEY_EVT_UP_SHORT,
     KEY_EVT_DOWN_SHORT,
+    KEY_EVT_UP_DOWN_HOLD_2S,
 } sticky_key_event_t;
 
 esp_err_t sticky_power_init(void);
 bool sticky_ext_power_present(void);
+bool sticky_key_up_held_at_boot(void);
 sticky_key_event_t sticky_keys_poll(uint32_t dt_ms);
 
 /* Ordered deep sleep: waits for GPIO4 release + debounce, enables EXT1 any-low wake on GPIO4. */

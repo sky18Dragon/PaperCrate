@@ -34,12 +34,23 @@ class _WsHub:
             asyncio.run_coroutine_threadsafe(self.broadcast(payload), self.loop)
 
 
+def _get_lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
 def _register_mdns(port: int):
     try:
         from zeroconf import ServiceInfo, Zeroconf
 
         hostname = socket.gethostname()
-        ip = socket.gethostbyname(hostname)
+        ip = _get_lan_ip()
         zc = Zeroconf()
         info = ServiceInfo(
             "_papercrate._tcp.local.",
@@ -138,7 +149,7 @@ async function refreshUi() {
   const h = await fetch('/api/health').then(r => r.json());
   const st = h.state;
   document.getElementById('status').innerHTML =
-    `<div><b>模式:</b> ${st.mode} | <b>状态:</b> ${st.playing ? '▶ 播放中' : '❚❚ 已暂停'} | <b>授权:</b> ${h.auth ? '已登录' : '未登录(公开示例)'}</div>` +
+    `<div><b>Mac 局域网 IP:</b> <code>${h.lan_ip}:${h.port}</code> | <b>模式:</b> ${st.mode} | <b>状态:</b> ${st.playing ? '▶ 播放中' : '❚❚ 已暂停'} | <b>授权:</b> ${h.auth ? '已登录' : '未登录(公开示例)'}</div>` +
     `<div style="margin-top:6px;"><b>当前:</b> ${st.track_title || '-'} — ${st.artist || '-'} 《${st.album_name || '-'}》</div>`;
   document.getElementById('preview').src = `/api/preview.png?orient=landscape&fmt=gray4&t=${Date.now()}`;
   const shelf = await fetch(`/api/shelf?kind=${st.shelf}`).then(r => r.json());
@@ -185,6 +196,8 @@ setInterval(refreshUi, 4000);
         st = ctrl.get_state_dict()
         return {
             "ok": True,
+            "lan_ip": _get_lan_ip(),
+            "port": BRIDGE_PORT,
             "mode": st["mode"],
             "auth": ctrl.has_auth,
             "crate_count": len(ctrl.shelves["crate"]),
