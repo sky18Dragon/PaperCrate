@@ -6,6 +6,7 @@ import json
 import socket
 import subprocess
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
@@ -157,6 +158,13 @@ def create_app(controller: PaperCrateController | None = None, enable_background
 
     app = FastAPI(title="PaperCrate Mac Bridge", version="0.1.0", lifespan=lifespan)
     app.state.controller = ctrl
+    favicon_path = Path(__file__).resolve().parents[3] / "docs" / "assets" / "favicon.png"
+
+    @app.get("/favicon.png")
+    def favicon():
+        if not favicon_path.exists():
+            raise HTTPException(status_code=404, detail="Favicon not found")
+        return Response(content=favicon_path.read_bytes(), media_type="image/png")
 
     @app.get("/", response_class=HTMLResponse)
     def index():
@@ -165,6 +173,7 @@ def create_app(controller: PaperCrateController | None = None, enable_background
 <head>
 <meta charset="utf-8"/>
 <title>PaperCrate Mac Bridge</title>
+<link rel="icon" type="image/png" href="/favicon.png" />
 <style>
   body { font-family: -apple-system, sans-serif; max-width: 920px; margin: 28px auto; padding: 0 16px; color: #111; }
   .row { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
@@ -176,7 +185,7 @@ def create_app(controller: PaperCrateController | None = None, enable_background
 </style>
 </head>
 <body>
-  <h2>PaperCrate 桌面唱片架控制台</h2>
+  <h2><img src="/favicon.png" alt="" width="30" height="30" style="vertical-align:middle; margin-right:10px; border-radius:7px;" />PaperCrate 桌面唱片架控制台</h2>
   <div class="row">
     <div class="card" style="flex:1; min-width:300px;">
       <div id="status">Loading...</div>

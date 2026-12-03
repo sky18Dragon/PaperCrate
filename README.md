@@ -1,6 +1,8 @@
-# PaperCrate
-
-**English** | [简体中文](README.zh_CN.md)
+<div align="center">
+  <img src="docs/assets/papercrate-icon.png" alt="PaperCrate" width="128" />
+  <h1>PaperCrate</h1>
+  <p><strong>English</strong> | <a href="README.zh_CN.md">简体中文</a></p>
+</div>
 
 An e-ink desktop music frame and personal record shelf for **Seeed Studio reTerminal Sticky** (`3.97" SSD1677`), synced over Wi-Fi with **NetEase Cloud Music** on macOS.
 

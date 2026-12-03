@@ -102,6 +102,10 @@ def test_http_endpoints_and_binary_frames(tmp_path):
     assert r_health.json()["crate_count"] == 2
     assert r_health.json()["state"]["publish_time"] == 973526400000
 
+    r_fav = client.get("/favicon.png")
+    assert r_fav.status_code == 200
+    assert r_fav.headers["content-type"].startswith("image/png")
+
     r_crate = client.get("/api/shelf?kind=crate")
     assert r_crate.status_code == 200
     assert r_crate.json()["albums"][0]["name"] == "Jay"

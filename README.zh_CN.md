@@ -1,6 +1,8 @@
-# PaperCrate
-
-[English](README.md) | **简体中文**
+<div align="center">
+  <img src="docs/assets/papercrate-icon.png" alt="PaperCrate" width="128" />
+  <h1>PaperCrate</h1>
+  <p><a href="README.md">English</a> | <strong>简体中文</strong></p>
+</div>
 
 基于 **Seeed Studio reTerminal Sticky（3.97 寸 SSD1677 墨水屏）** 与 macOS 伴侣端打造的 Wi-Fi 桌面电子纸唱片架，与 **网易云音乐** 深度同步。
 
