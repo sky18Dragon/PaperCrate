@@ -1,0 +1,40 @@
+PaperCrate macOS Companion — Third-Party Software & License Notices
+====================================================================
+
+PaperCrate.app bundles or depends on the following open-source components.
+All components included in the distributable bundle permit redistribution under
+their respective licenses subject to preserving the notices below.
+
+1. Python Runtime (CPython 3.10.16 / python-build-standalone)
+   - License: Python Software Foundation License Version 2 (PSF-2.0)
+   - Source: https://www.python.org/ / https://github.com/astral-sh/python-build-standalone
+
+2. FastAPI, Starlette, Pydantic, Uvicorn, HTTPX, PyYAML, Watchfiles, Websockets
+   - Licenses: MIT / BSD-3-Clause / Apache-2.0
+   - Installed via pinned Python environment in mac-bridge/requirements.txt
+
+3. Pillow (PIL Fork)
+   - License: Historical Permission Notice and Disclaimer (HPND)
+   - Bundled wheel shared libraries (libfreetype, libjpeg, libpng, libwebp, liblcms2,
+     libharfbuzz, libbrotli, libopenjp2, libtiff, libavif, zlib-ng) are distributed
+     under their respective BSD/MIT/Zlib/FTL-compatible wheel licenses.
+
+4. zeroconf (python-zeroconf)
+   - License: GNU Lesser General Public License v2.1 (LGPL-2.1)
+   - Notice: Dynamically loaded pure-Python / Cython extension module bundled in
+     site-packages/zeroconf so users may inspect or replace the LGPL module.
+   - Source: https://github.com/python-zeroconf/python-zeroconf
+
+5. Node.js Runtime
+   - License: MIT License (including V8, libuv, OpenSSL, zlib, brotli, c-ares, nghttp2, ICU)
+   - Source: https://nodejs.org/
+
+6. @neteasecloudmusicapienhanced/api (and transitive npm production dependencies)
+   - License: MIT License
+   - Source: https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced
+
+7. media-control & MediaRemoteAdapter.framework (optional, bundled when available)
+   - License: BSD 3-Clause License
+   - Copyright (c) 2025 Jonas van den Berg
+   - Source: https://github.com/ungive/media-control
+   - Redistribution condition satisfied by reproducing this copyright and BSD-3-Clause notice.

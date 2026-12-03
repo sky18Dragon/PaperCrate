@@ -1,0 +1,101 @@
+name: macOS Signed & Notarized Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    name: Sign, Notarize & Release (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            uv_arch: aarch64
+            node_arch: arm64
+          - arch: x86_64
+            runner: macos-15-intel
+            uv_arch: x86_64
+            node_arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Import Developer ID Certificate
+        if: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+        env:
+          CERT_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/release.keychain-db"
+          security create-keychain -p "$CERT_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$CERT_PASS" "$KEYCHAIN_PATH"
+          echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$CERT_PASS" "$KEYCHAIN_PATH"
+
+      - name: Prepare Runtimes (${{ matrix.arch }})
+        run: |
+          source mac-bridge/packaging/versions.env
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv python install "cpython-${PYTHON_VERSION}-macos-${{ matrix.uv_arch }}-none"
+          PY_BIN="$(uv python find cpython-${PYTHON_VERSION}-macos-${{ matrix.uv_arch }}-none)"
+          mkdir -p mac-bridge/packaging/work mac-bridge/packaging/.cache
+          "${PY_BIN}" -m venv "mac-bridge/packaging/work/venv-${{ matrix.arch }}"
+          "mac-bridge/packaging/work/venv-${{ matrix.arch }}/bin/pip" install -r mac-bridge/requirements.txt
+          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz" \
+            -o "mac-bridge/packaging/.cache/node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
+          (cd mac-bridge/ncm-api && npm ci --omit=dev)
+
+      - name: Build, Sign & Package DMG (${{ matrix.arch }})
+        env:
+          SIGN_ID: ${{ secrets.MACOS_DEVELOPER_ID }}
+        run: |
+          source mac-bridge/packaging/versions.env
+          PY_ROOT="$(find "$HOME/.local/share/uv/python" -maxdepth 1 -type d -name "cpython-${PYTHON_VERSION}-macos-${{ matrix.uv_arch }}-none" | head -n 1)"
+          bash mac-bridge/packaging/build_app.sh \
+            --arch "${{ matrix.arch }}" \
+            --sign-identity "${SIGN_ID:--}" \
+            --python-dir "${PY_ROOT}" \
+            --site-packages "mac-bridge/packaging/work/venv-${{ matrix.arch }}/lib/python3.10/site-packages" \
+            --node-tarball "mac-bridge/packaging/.cache/node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
+          bash mac-bridge/scripts/verify_bundle.sh "mac-bridge/packaging/dist/${{ matrix.arch }}/PaperCrate.app" "${{ matrix.arch }}"
+          bash mac-bridge/packaging/build_dmg.sh --arch "${{ matrix.arch }}"
+
+      - name: Notarize & Staple DMG
+        if: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          SIGN_ID: ${{ secrets.MACOS_DEVELOPER_ID }}
+        run: |
+          DMG="mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg"
+          codesign --force --sign "${SIGN_ID}" --timestamp "${DMG}"
+          xcrun notarytool submit "${DMG}" \
+            --apple-id "${APPLE_ID}" \
+            --team-id "${APPLE_TEAM_ID}" \
+            --password "${APPLE_APP_PASSWORD}" \
+            --wait
+          xcrun stapler staple "${DMG}"
+          xcrun stapler validate "${DMG}"
+          (cd mac-bridge/packaging/dist && shasum -a 256 "PaperCrate-macOS-${{ matrix.arch }}.dmg" > "PaperCrate-macOS-${{ matrix.arch }}.dmg.sha256")
+
+      - name: Upload Draft Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg
+            mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg.sha256
+            mac-bridge/packaging/THIRD_PARTY_LICENSES.txt

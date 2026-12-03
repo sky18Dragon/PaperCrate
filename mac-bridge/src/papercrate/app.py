@@ -1,25 +1,58 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
+import hmac
 import json
-import socket
-import subprocess
+import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
-from .config import BRIDGE_PORT
+from .config import (
+    ADMIN_TOKEN,
+    ADVERTISE_IP,
+    ASSETS_DIR,
+    BRIDGE_PORT,
+    DEVICE_TOKEN,
+    PREFERRED_IFACE,
+)
 from .controller import PaperCrateController
+from .logging_utils import configure_logging
+from .network_utils import MdnsManager, list_lan_interfaces, resolve_lan_ip
+
+log = logging.getLogger("papercrate.app")
+
+_ALLOWED_ACTIONS = frozenset({
+    "heartbeat",
+    "switch_shelf",
+    "select_album",
+    "play",
+    "pause",
+    "next_track",
+    "prev_track",
+})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "[::1]", "testclient", "testserver"})
+_MAX_WS_MSG_BYTES = 8192
 
 
 class _WsHub:
-    def __init__(self) -> None:
+    def __init__(self, controller: PaperCrateController) -> None:
         self.clients: set[WebSocket] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.controller = controller
+
+    def add(self, ws: WebSocket) -> None:
+        self.clients.add(ws)
+        self.controller.set_ws_client_count(len(self.clients))
+
+    def discard(self, ws: WebSocket) -> None:
+        self.clients.discard(ws)
+        self.controller.set_ws_client_count(len(self.clients))
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         dead: list[WebSocket] = []
@@ -30,116 +63,159 @@ class _WsHub:
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self.clients.discard(ws)
+            self.discard(ws)
 
     def schedule_broadcast(self, payload: dict[str, Any]) -> None:
         if self.loop and self.loop.is_running():
             asyncio.run_coroutine_threadsafe(self.broadcast(payload), self.loop)
 
 
-def _is_usable_lan_ip(ip: str) -> bool:
-    try:
-        addr = ipaddress.IPv4Address(ip)
-    except ipaddress.AddressValueError:
-        return False
-    if addr.is_loopback or addr.is_link_local or addr in ipaddress.IPv4Network("198.18.0.0/15"):
-        return False
-    return True
+def _strip_port(host_header: str) -> str:
+    raw = host_header.strip().lower()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[: end + 1] if end != -1 else raw
+    if ":" in raw:
+        return raw.split(":", 1)[0]
+    return raw
 
 
-def _get_iface_ipv4(iface: str) -> str | None:
-    try:
-        res = subprocess.run(
-            ["ipconfig", "getifaddr", iface],
-            capture_output=True,
-            text=True,
-            timeout=1.0,
-            check=False,
-        )
-        ip = res.stdout.strip()
-        if _is_usable_lan_ip(ip):
-            return ip
-    except Exception:
-        pass
-    return None
+def _is_loopback_client(host: str | None) -> bool:
+    return (host or "").strip().lower() in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
-def _get_lan_ip() -> str:
-    try:
-        res = subprocess.run(
-            ["route", "-n", "get", "default"],
-            capture_output=True,
-            text=True,
-            timeout=1.0,
-            check=False,
-        )
-        for line in res.stdout.splitlines():
-            line = line.strip()
-            if line.startswith("interface:"):
-                iface = line.split(":", 1)[1].strip()
-                if iface and not iface.startswith("utun"):
-                    ip = _get_iface_ipv4(iface)
-                    if ip:
-                        return ip
-    except Exception:
-        pass
-
-    for idx in range(16):
-        ip = _get_iface_ipv4(f"en{idx}")
-        if ip:
-            return ip
-
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))
-        ip = s.getsockname()[0]
-        s.close()
-        if _is_usable_lan_ip(ip):
-            return ip
-    except Exception:
-        pass
-    return "127.0.0.1"
+def _validate_same_origin_headers(request: Request) -> None:
+    sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch and sec_fetch not in ("same-origin", "none"):
+        raise HTTPException(status_code=403, detail="Cross-site request blocked")
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        parsed = urlparse(origin)
+        if _strip_port(parsed.netloc) not in ("127.0.0.1", "localhost", "[::1]"):
+            raise HTTPException(status_code=403, detail="Cross-origin request blocked")
 
 
-def _register_mdns(port: int):
-    try:
-        from zeroconf import ServiceInfo, Zeroconf
+def _require_loopback(request: Request, admin_token: str = "", require_admin_token: bool = False) -> None:
+    client_host = request.client.host if request.client else ""
+    if not _is_loopback_client(client_host):
+        raise HTTPException(status_code=403, detail="Loopback access only")
 
-        hostname = socket.gethostname()
-        ip = _get_lan_ip()
-        zc = Zeroconf()
-        info = ServiceInfo(
-            "_papercrate._tcp.local.",
-            f"PaperCrate-{hostname}._papercrate._tcp.local.",
-            addresses=[socket.inet_aton(ip)],
-            port=port,
-            properties={b"ver": b"1", b"proto": b"ws+http"},
-        )
-        zc.register_service(info)
-        return zc, info
-    except Exception:
-        return None, None
+    host_hdr = request.headers.get("host", "")
+    if host_hdr and _strip_port(host_hdr) not in _LOOPBACK_HOSTS:
+        raise HTTPException(status_code=403, detail="Invalid Host header")
+
+    provided_token = request.headers.get("x-papercrate-admin-token", "")
+    token_valid = bool(admin_token) and hmac.compare_digest(provided_token, admin_token)
+
+    if require_admin_token and admin_token and not token_valid:
+        raise HTTPException(status_code=403, detail="Invalid or missing admin token")
+
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not token_valid:
+        _validate_same_origin_headers(request)
 
 
-def create_app(controller: PaperCrateController | None = None, enable_background: bool = True) -> FastAPI:
+def _require_device_auth(request: Request, device_token: str) -> None:
+    if not device_token:
+        return
+    client_host = request.client.host if request.client else ""
+    if _is_loopback_client(client_host):
+        return
+    provided = request.headers.get("x-papercrate-device-token") or request.query_params.get("token") or ""
+    if not hmac.compare_digest(provided, device_token):
+        raise HTTPException(status_code=401, detail="Unauthorized device")
+
+
+def _validate_command_payload(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Command payload must be a JSON object")
+    action = str(payload.get("action") or "").strip()
+    if action not in _ALLOWED_ACTIONS:
+        raise HTTPException(status_code=400, detail="Unsupported command action")
+
+    cleaned: dict[str, Any] = {"action": action}
+    if "shelf" in payload and payload["shelf"] is not None:
+        shelf = str(payload["shelf"]).strip()
+        if shelf not in ("crate", "recent"):
+            raise HTTPException(status_code=400, detail="Invalid shelf")
+        cleaned["shelf"] = shelf
+    if "album_index" in payload and payload["album_index"] is not None:
+        try:
+            idx = int(payload["album_index"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid album_index")
+        if idx < -10000 or idx > 10000:
+            raise HTTPException(status_code=400, detail="album_index out of range")
+        cleaned["album_index"] = idx
+    if "posture" in payload and payload["posture"] is not None:
+        posture = str(payload["posture"]).strip()
+        if len(posture) > 32:
+            raise HTTPException(status_code=400, detail="Invalid posture")
+        cleaned["posture"] = posture
+    if "battery_pct" in payload and payload["battery_pct"] is not None:
+        try:
+            batt = int(payload["battery_pct"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid battery_pct")
+        cleaned["battery_pct"] = max(0, min(100, batt))
+    if "ext_pwr" in payload and payload["ext_pwr"] is not None:
+        cleaned["ext_pwr"] = bool(payload["ext_pwr"])
+    return cleaned
+
+
+def _get_lan_ip(preferred_iface: str = PREFERRED_IFACE, advertise_ip: str = ADVERTISE_IP) -> str:
+    return resolve_lan_ip(preferred_iface=preferred_iface, advertise_ip=advertise_ip)
+
+
+def create_app(
+    controller: PaperCrateController | None = None,
+    enable_background: bool = True,
+    admin_token: str | None = None,
+    device_token: str | None = None,
+    assets_dir: Path | None = None,
+) -> FastAPI:
     ctrl = controller or PaperCrateController()
-    hub = _WsHub()
+    hub = _WsHub(ctrl)
     ctrl.add_listener(hub.schedule_broadcast)
+
+    effective_admin_token = ADMIN_TOKEN if admin_token is None else admin_token
+    effective_device_token = DEVICE_TOKEN if device_token is None else device_token
+    effective_assets_dir = assets_dir or ASSETS_DIR
+
+    runtime_cfg: dict[str, Any] = {
+        "preferred_iface": PREFERRED_IFACE,
+        "advertise_ip": ADVERTISE_IP,
+        "port": BRIDGE_PORT,
+        "started_at": time.time(),
+        "started_mono": time.monotonic(),
+    }
+    mdns = MdnsManager(port=BRIDGE_PORT)
+
+    def current_lan_ip() -> str:
+        return resolve_lan_ip(
+            preferred_iface=runtime_cfg["preferred_iface"],
+            advertise_ip=runtime_cfg["advertise_ip"],
+        )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         hub.loop = asyncio.get_running_loop()
-        zc_tuple = (None, None)
         poll_task = None
         if enable_background:
             await asyncio.to_thread(ctrl.ncm.wait_ready, 6.0)
             await asyncio.to_thread(ctrl.refresh_shelves)
-            zc_tuple = _register_mdns(BRIDGE_PORT)
+            lan_ip = await asyncio.to_thread(current_lan_ip)
+            await asyncio.to_thread(mdns.register, lan_ip, runtime_cfg["port"])
 
             async def _poll_loop():
+                tick = 0
                 while True:
-                    await asyncio.to_thread(ctrl.poll_mirror_once)
-                    await asyncio.sleep(1.0)
+                    await asyncio.to_thread(ctrl.poll_mirror_once, True)
+                    tick += 1
+                    if tick % 10 == 0:
+                        ip = await asyncio.to_thread(current_lan_ip)
+                        await asyncio.to_thread(mdns.ensure_registered, ip)
+                    sleep_s = 2.0 if ctrl.state.mode == "netease_mirror" else 4.0
+                    await asyncio.sleep(sleep_s)
 
             poll_task = asyncio.create_task(_poll_loop())
         try:
@@ -148,40 +224,44 @@ def create_app(controller: PaperCrateController | None = None, enable_background
             if poll_task:
                 poll_task.cancel()
             ctrl.player.stop()
-            zc, info = zc_tuple
-            if zc and info:
-                try:
-                    zc.unregister_service(info)
-                    zc.close()
-                except Exception:
-                    pass
+            mdns.unregister()
 
-    app = FastAPI(title="PaperCrate Mac Bridge", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="PaperCrate Mac Bridge", version="1.1.0", lifespan=lifespan)
     app.state.controller = ctrl
-    favicon_path = Path(__file__).resolve().parents[3] / "docs" / "assets" / "favicon.png"
+    app.state.mdns = mdns
+
+    favicon_candidates = [
+        effective_assets_dir / "favicon.png",
+        Path(__file__).resolve().parents[3] / "docs" / "assets" / "favicon.png",
+    ]
 
     @app.get("/favicon.png")
-    def favicon():
-        if not favicon_path.exists():
-            raise HTTPException(status_code=404, detail="Favicon not found")
-        return Response(content=favicon_path.read_bytes(), media_type="image/png")
+    def favicon(request: Request):
+        _require_loopback(request, effective_admin_token)
+        for path in favicon_candidates:
+            if path.exists():
+                return Response(content=path.read_bytes(), media_type="image/png")
+        raise HTTPException(status_code=404, detail="Favicon not found")
 
     @app.get("/", response_class=HTMLResponse)
-    def index():
-        return """<!doctype html>
+    def index(request: Request):
+        _require_loopback(request, effective_admin_token)
+        html = """<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"/>
 <title>PaperCrate Mac Bridge</title>
 <link rel="icon" type="image/png" href="/favicon.png" />
 <style>
-  body { font-family: -apple-system, sans-serif; max-width: 920px; margin: 28px auto; padding: 0 16px; color: #111; }
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 920px; margin: 28px auto; padding: 0 16px; }
   .row { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
-  .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; background: #fafafa; }
+  .card { border: 1px solid rgba(127,127,127,0.28); border-radius: 10px; padding: 16px; background: rgba(127,127,127,0.06); }
   button { padding: 8px 14px; border-radius: 6px; border: 1px solid #222; background: #111; color: #fff; cursor: pointer; }
-  button.sec { background: #fff; color: #111; }
+  button.sec { background: transparent; color: inherit; border-color: rgba(127,127,127,0.45); }
   img.epd { border: 2px solid #111; max-width: 480px; width: 100%; background: #fff; }
-  .album { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #eee; gap: 12px; }
+  .album { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(127,127,127,0.18); gap: 12px; }
+  .meta { font-size: 13px; opacity: 0.85; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -190,13 +270,14 @@ def create_app(controller: PaperCrateController | None = None, enable_background
     <div class="card" style="flex:1; min-width:300px;">
       <div id="status">Loading...</div>
       <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-        <button onclick="cmd('prev_track')">上一曲</button>
-        <button onclick="cmd('play')">播放</button>
-        <button onclick="cmd('pause')">暂停</button>
-        <button onclick="cmd('next_track')">下一曲</button>
-        <button class="sec" onclick="toggleOrient()">横屏/竖屏预览</button>
-        <button class="sec" onclick="refreshShelf()">刷新专辑库</button>
-        <button class="sec" onclick="startQr()">网易云扫码登录</button>
+        <button id="btnPrev">上一曲</button>
+        <button id="btnPlay">播放</button>
+        <button id="btnPause">暂停</button>
+        <button id="btnNext">下一曲</button>
+        <button class="sec" id="btnOrient">横屏/竖屏预览</button>
+        <button class="sec" id="btnRefresh">刷新专辑库</button>
+        <button class="sec" id="btnQr">网易云扫码登录</button>
+        <button class="sec" id="btnLogout">退出登录</button>
       </div>
       <div id="qrBox" style="margin-top:12px;"></div>
     </div>
@@ -211,22 +292,79 @@ def create_app(controller: PaperCrateController | None = None, enable_background
   </div>
 <script>
 let previewOrient = 'landscape';
-function toggleOrient() {
-  previewOrient = previewOrient === 'landscape' ? 'portrait' : 'landscape';
-  refreshUi();
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+function addTextLine(parent, parts) {
+  const div = document.createElement('div');
+  for (const p of parts) {
+    if (p.bold) {
+      const b = document.createElement('b');
+      b.textContent = p.bold;
+      div.appendChild(b);
+    } else if (p.code) {
+      const c = document.createElement('code');
+      c.textContent = p.code;
+      div.appendChild(c);
+    } else if (p.text) {
+      div.appendChild(document.createTextNode(p.text));
+    }
+  }
+  parent.appendChild(div);
+  return div;
 }
 async function refreshUi() {
   const h = await fetch('/api/health').then(r => r.json());
-  const st = h.state;
-  document.getElementById('status').innerHTML =
-    `<div><b>Mac 局域网 IP:</b> <code>${h.lan_ip}:${h.port}</code> | <b>模式:</b> ${st.mode} | <b>状态:</b> ${st.playing ? '▶ 播放中' : '❚❚ 已暂停'} | <b>授权:</b> ${h.auth ? '已登录' : '未登录(公开示例)'}</div>` +
-    `<div style="margin-top:6px;"><b>当前:</b> ${st.track_title || '-'} — ${st.artist || '-'} 《${st.album_name || '-'}》</div>`;
-  document.getElementById('preview').src = `/api/preview.png?orient=${previewOrient}&fmt=gray4&t=${Date.now()}`;
+  const st = h.state || {};
+  const statusEl = document.getElementById('status');
+  clearNode(statusEl);
+  addTextLine(statusEl, [
+    { bold: 'Mac 局域网 IP: ' },
+    { code: `${h.lan_ip}:${h.port}` },
+    { text: ' | ' },
+    { bold: '模式: ' },
+    { text: String(st.mode || '-') },
+    { text: ' | ' },
+    { bold: '状态: ' },
+    { text: st.playing ? '▶ 播放中' : '❚❚ 已暂停' },
+    { text: ' | ' },
+    { bold: '授权: ' },
+    { text: h.auth ? '已登录' : '未登录(公开示例)' },
+  ]);
+  const line2 = addTextLine(statusEl, [
+    { bold: '当前: ' },
+    { text: `${st.track_title || '-'} — ${st.artist || '-'} 《${st.album_name || '-'}》` },
+  ]);
+  line2.className = 'meta';
+
+  document.getElementById('preview').src = `/api/preview.png?orient=${encodeURIComponent(previewOrient)}&fmt=gray4&t=${Date.now()}`;
   const shelf = await fetch('/api/shelf?kind=crate').then(r => r.json());
-  document.getElementById('shelfList').innerHTML = shelf.albums.map(a =>
-    `<div class="album"><span>[${a.index+1}] <b>${a.name}</b> — ${a.artist}</span>` +
-    `<button class="sec" onclick="playAlbum(${a.index})">播整张</button></div>`
-  ).join('') || '<i>暂无专辑</i>';
+  const listEl = document.getElementById('shelfList');
+  clearNode(listEl);
+  const albums = Array.isArray(shelf.albums) ? shelf.albums : [];
+  if (!albums.length) {
+    const empty = document.createElement('i');
+    empty.textContent = '暂无专辑';
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const a of albums) {
+    const row = document.createElement('div');
+    row.className = 'album';
+    const label = document.createElement('span');
+    label.appendChild(document.createTextNode(`[${Number(a.index) + 1}] `));
+    const title = document.createElement('b');
+    title.textContent = String(a.name || '');
+    label.appendChild(title);
+    label.appendChild(document.createTextNode(` — ${String(a.artist || '')}`));
+    const btn = document.createElement('button');
+    btn.className = 'sec';
+    btn.textContent = '播整张';
+    btn.addEventListener('click', () => playAlbum(Number(a.index)));
+    row.appendChild(label);
+    row.appendChild(btn);
+    listEl.appendChild(row);
+  }
 }
 async function cmd(action) {
   await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action})});
@@ -240,49 +378,172 @@ async function refreshShelf() {
   await fetch('/api/shelf/refresh', {method:'POST'});
   refreshUi();
 }
+async function logoutAccount() {
+  await fetch('/api/auth/logout', {method:'POST'});
+  clearNode(document.getElementById('qrBox'));
+  refreshUi();
+}
 let qrTimer = null;
 async function startQr() {
   const data = await fetch('/api/auth/qr/start').then(r => r.json());
-  document.getElementById('qrBox').innerHTML = `<img src="${data.qrimg}" width="180"/><div id="qrMsg">请用网易云音乐 App 扫码</div>`;
+  const box = document.getElementById('qrBox');
+  clearNode(box);
+  const img = document.createElement('img');
+  img.width = 180;
+  img.src = String(data.qrimg || '');
+  const msg = document.createElement('div');
+  msg.id = 'qrMsg';
+  msg.textContent = '请用网易云音乐 App 扫码';
+  box.appendChild(img);
+  box.appendChild(msg);
   clearInterval(qrTimer);
   qrTimer = setInterval(async () => {
     const chk = await fetch(`/api/auth/qr/check?key=${encodeURIComponent(data.key)}`).then(r => r.json());
-    document.getElementById('qrMsg').innerText = `${chk.code}: ${chk.message || ''}`;
+    msg.textContent = `${chk.code}: ${chk.message || ''}`;
     if (chk.code === 803) {
       clearInterval(qrTimer);
-      document.getElementById('qrBox').innerHTML = '<b>登录成功，已同步私人唱片架！</b>';
+      clearNode(box);
+      const done = document.createElement('b');
+      done.textContent = '登录成功，已同步私人唱片架！';
+      box.appendChild(done);
       refreshUi();
     }
   }, 2000);
 }
+document.getElementById('btnPrev').addEventListener('click', () => cmd('prev_track'));
+document.getElementById('btnPlay').addEventListener('click', () => cmd('play'));
+document.getElementById('btnPause').addEventListener('click', () => cmd('pause'));
+document.getElementById('btnNext').addEventListener('click', () => cmd('next_track'));
+document.getElementById('btnOrient').addEventListener('click', () => { previewOrient = previewOrient === 'landscape' ? 'portrait' : 'landscape'; refreshUi(); });
+document.getElementById('btnRefresh').addEventListener('click', refreshShelf);
+document.getElementById('btnQr').addEventListener('click', startQr);
+document.getElementById('btnLogout').addEventListener('click', logoutAccount);
 refreshUi();
 setInterval(refreshUi, 4000);
 </script>
 </body>
 </html>"""
+        return HTMLResponse(
+            content=html,
+            headers={
+                "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/api/health")
-    def health():
+    def health(request: Request):
+        _require_device_auth(request, effective_device_token)
+        ctrl.record_device_activity(request.client.host if request.client else None, "http")
         st = ctrl.get_state_dict()
         return {
             "ok": True,
-            "lan_ip": _get_lan_ip(),
-            "port": BRIDGE_PORT,
+            "lan_ip": current_lan_ip(),
+            "port": runtime_cfg["port"],
             "mode": st["mode"],
             "auth": ctrl.has_auth,
             "crate_count": len(ctrl.shelves["crate"]),
             "state": st,
         }
 
+    @app.get("/api/admin/status")
+    def admin_status(request: Request):
+        _require_loopback(request, effective_admin_token, require_admin_token=True)
+        lan_ip = current_lan_ip()
+        return {
+            "ok": True,
+            "uptime_s": round(time.monotonic() - runtime_cfg["started_mono"], 1),
+            "lan_ip": lan_ip,
+            "port": runtime_cfg["port"],
+            "interfaces": list_lan_interfaces(),
+            "preferred_iface": runtime_cfg["preferred_iface"],
+            "advertise_ip": runtime_cfg["advertise_ip"],
+            "mdns": mdns.as_dict(),
+            "device": ctrl.get_device_status(),
+            "auth": ctrl.has_auth,
+            "crate_count": len(ctrl.shelves["crate"]),
+            "state": ctrl.get_state_dict(),
+            "mirror": ctrl.get_mirror_status(),
+            "cache": ctrl.cache_manager.get_stats(),
+            "security": {
+                "console_loopback_only": True,
+                "device_auth_enabled": bool(effective_device_token),
+                "ncm_api_loopback_only": True,
+            },
+        }
+
+    @app.get("/api/admin/cover.png")
+    def admin_cover_png(request: Request):
+        _require_loopback(request, effective_admin_token, require_admin_token=True)
+        png = ctrl.get_current_cover_png()
+        if not png:
+            raise HTTPException(status_code=404, detail="No cover loaded")
+        return Response(content=png, media_type="image/png")
+
+    @app.post("/api/admin/cache/clear")
+    def admin_cache_clear(request: Request):
+        _require_loopback(request, effective_admin_token, require_admin_token=True)
+        removed = ctrl.cache_manager.clear_all()
+        return {"ok": True, "removed": removed, "cache": ctrl.cache_manager.get_stats()}
+
+    @app.post("/api/admin/network/refresh")
+    def admin_network_refresh(request: Request):
+        _require_loopback(request, effective_admin_token, require_admin_token=True)
+        lan_ip = current_lan_ip()
+        status = mdns.register(lan_ip, runtime_cfg["port"])
+        return {
+            "ok": True,
+            "lan_ip": lan_ip,
+            "interfaces": list_lan_interfaces(),
+            "mdns": {
+                "registered": status.registered,
+                "service_name": status.service_name,
+                "advertised_ip": status.advertised_ip,
+                "port": status.port,
+                "error": status.error,
+            },
+        }
+
+    @app.post("/api/admin/config")
+    def admin_update_config(request: Request, payload: dict[str, Any]):
+        _require_loopback(request, effective_admin_token, require_admin_token=True)
+        if "mirror_enabled" in payload:
+            ctrl.set_mirror_enabled(bool(payload["mirror_enabled"]))
+        if "preferred_iface" in payload and payload["preferred_iface"] is not None:
+            runtime_cfg["preferred_iface"] = str(payload["preferred_iface"]).strip() or "auto"
+        if "advertise_ip" in payload and payload["advertise_ip"] is not None:
+            runtime_cfg["advertise_ip"] = str(payload["advertise_ip"]).strip()
+        if "cache_max_mb" in payload and payload["cache_max_mb"] is not None:
+            try:
+                ctrl.cache_manager.set_max_mb(int(payload["cache_max_mb"]))
+                ctrl.cache_manager.enforce_limit()
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid cache_max_mb")
+        if "log_level" in payload and payload["log_level"] is not None:
+            level = str(payload["log_level"]).strip().upper()
+            if level in ("DEBUG", "INFO", "WARNING", "ERROR"):
+                configure_logging(level=level, enable_file=False)
+        lan_ip = current_lan_ip()
+        mdns.ensure_registered(lan_ip)
+        return {
+            "ok": True,
+            "lan_ip": lan_ip,
+            "mirror": ctrl.get_mirror_status(),
+            "mdns": mdns.as_dict(),
+            "cache": ctrl.cache_manager.get_stats(),
+        }
+
     @app.get("/api/auth/qr/start")
-    def auth_qr_start():
+    def auth_qr_start(request: Request):
+        _require_loopback(request, effective_admin_token)
         try:
             return ctrl.ncm.qr_start()
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc))
 
     @app.get("/api/auth/qr/check")
-    def auth_qr_check(key: str = Query(...)):
+    def auth_qr_check(request: Request, key: str = Query(..., min_length=1, max_length=256)):
+        _require_loopback(request, effective_admin_token)
         try:
             res = ctrl.ncm.qr_check(key)
         except Exception as exc:
@@ -292,23 +553,37 @@ setInterval(refreshUi, 4000);
             ctrl.refresh_shelves()
         return {"code": res.get("code", 0), "message": res.get("message", "")}
 
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request):
+        _require_loopback(request, effective_admin_token)
+        return ctrl.logout()
+
     @app.post("/api/shelf/refresh")
-    def shelf_refresh():
+    def shelf_refresh(request: Request):
+        _require_loopback(request, effective_admin_token)
         return {"ok": True, "counts": ctrl.refresh_shelves()}
 
     @app.get("/api/shelf")
-    def shelf_list(kind: str = Query("crate", pattern="^crate$")):
+    def shelf_list(request: Request, kind: str = Query("crate", pattern="^crate$")):
+        _require_device_auth(request, effective_device_token)
+        ctrl.record_device_activity(request.client.host if request.client else None, "http")
         return {"kind": kind, "albums": ctrl.get_shelf(kind)}
 
     @app.post("/api/cmd")
-    def http_cmd(payload: dict[str, Any]):
-        return ctrl.handle_command(payload)
+    def http_cmd(request: Request, payload: dict[str, Any]):
+        _require_device_auth(request, effective_device_token)
+        validated = _validate_command_payload(payload)
+        ctrl.record_device_activity(request.client.host if request.client else None, "http")
+        return ctrl.handle_command(validated)
 
     @app.get("/api/frame/current")
     def frame_current(
+        request: Request,
         fmt: str = Query("gray4", pattern="^(mono|gray4)$"),
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
     ):
+        _require_device_auth(request, effective_device_token)
+        ctrl.record_device_activity(request.client.host if request.client else None, "http")
         raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient)
         return Response(
             content=raw,
@@ -318,13 +593,16 @@ setInterval(refreshUi, 4000);
 
     @app.get("/api/shelf/{kind}/{index}/frame")
     def frame_shelf_item(
+        request: Request,
         kind: str,
         index: int,
         fmt: str = Query("mono", pattern="^(mono|gray4)$"),
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
     ):
+        _require_device_auth(request, effective_device_token)
         if kind != "crate":
             raise HTTPException(status_code=400, detail="Invalid shelf kind")
+        ctrl.record_device_activity(request.client.host if request.client else None, "http")
         raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient, shelf_kind=kind, index=index)
         return Response(
             content=raw,
@@ -334,26 +612,46 @@ setInterval(refreshUi, 4000);
 
     @app.get("/api/preview.png")
     def preview_png(
+        request: Request,
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
         fmt: str = Query("gray4", pattern="^(mono|gray4)$"),
     ):
+        _require_loopback(request, effective_admin_token)
         return Response(content=ctrl.render_preview_png(orient=orient, fmt=fmt), media_type="image/png")
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):
+        if effective_device_token:
+            client_host = ws.client.host if ws.client else ""
+            if not _is_loopback_client(client_host):
+                provided = ws.headers.get("x-papercrate-device-token") or ws.query_params.get("token") or ""
+                if not hmac.compare_digest(provided, effective_device_token):
+                    await ws.close(code=1008)
+                    return
+
         await ws.accept()
-        hub.clients.add(ws)
+        hub.add(ws)
+        ctrl.record_device_activity(ws.client.host if ws.client else None, "ws")
         try:
             await ws.send_text(json.dumps(ctrl.get_state_dict(), ensure_ascii=False))
             while True:
                 msg = await ws.receive_text()
-                data = json.loads(msg)
+                if len(msg.encode("utf-8", errors="ignore")) > _MAX_WS_MSG_BYTES:
+                    await ws.close(code=1009)
+                    break
+                try:
+                    raw_data = json.loads(msg)
+                    data = _validate_command_payload(raw_data)
+                except Exception:
+                    await ws.send_text(json.dumps({"type": "error", "detail": "Invalid command"}))
+                    continue
+                ctrl.record_device_activity(ws.client.host if ws.client else None, "ws")
                 state = await asyncio.to_thread(ctrl.handle_command, data)
                 await ws.send_text(json.dumps(state, ensure_ascii=False))
         except WebSocketDisconnect:
             pass
         finally:
-            hub.clients.discard(ws)
+            hub.discard(ws)
 
     return app
 

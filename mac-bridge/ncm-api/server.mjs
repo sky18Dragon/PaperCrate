@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const api = require('./node_modules/@neteasecloudmusicapienhanced/api');
@@ -46,7 +48,11 @@ function normalizeTrack(song) {
   };
 }
 
-async function handleRequest(req, res) {
+export async function handleRequest(req, res, apiClient = api) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return sendJson(res, 405, { error: 'Method Not Allowed' });
+  }
+
   const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
   const cookie = req.headers['x-ncm-cookie'] ? String(req.headers['x-ncm-cookie']) : '';
   const pathname = url.pathname;
@@ -56,12 +62,12 @@ async function handleRequest(req, res) {
   }
 
   if (pathname === '/qr/start') {
-    const keyRes = await api.login_qr_key({});
+    const keyRes = await apiClient.login_qr_key({});
     const unikey = keyRes.body?.data?.unikey;
     if (!unikey) {
       return sendJson(res, 502, { error: 'Failed to obtain QR login key' });
     }
-    const qrRes = await api.login_qr_create({ key: unikey, qrimg: true });
+    const qrRes = await apiClient.login_qr_create({ key: unikey, qrimg: true });
     const data = qrRes.body?.data || {};
     return sendJson(res, 200, {
       key: unikey,
@@ -73,7 +79,7 @@ async function handleRequest(req, res) {
   if (pathname === '/qr/check') {
     const key = url.searchParams.get('key') || '';
     if (!key) return sendJson(res, 400, { error: 'Missing key' });
-    const checkRes = await api.login_qr_check({ key });
+    const checkRes = await apiClient.login_qr_check({ key });
     const body = checkRes.body || {};
     return sendJson(res, 200, {
       code: Number(body.code || 0),
@@ -84,16 +90,19 @@ async function handleRequest(req, res) {
 
   if (pathname === '/crate') {
     if (!cookie) return sendJson(res, 401, { error: 'Login required for album_sublist' });
-    const limit = Number(url.searchParams.get('limit') || 30);
-    const r = await api.album_sublist({ limit, offset: 0, cookie });
+    const rawLimit = Number(url.searchParams.get('limit') || 30);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.trunc(rawLimit))) : 30;
+    const r = await apiClient.album_sublist({ limit, offset: 0, cookie });
     const rows = Array.isArray(r.body?.data) ? r.body.data : [];
     return sendJson(res, 200, { albums: rows.map(normalizeAlbum).filter((a) => a.id) });
   }
 
   if (pathname.startsWith('/album/')) {
     const albumId = pathname.slice('/album/'.length);
-    if (!albumId) return sendJson(res, 400, { error: 'Missing album id' });
-    const r = await api.album({ id: albumId, ...(cookie ? { cookie } : {}) });
+    if (!albumId || !/^[a-zA-Z0-9_-]+$/.test(albumId)) {
+      return sendJson(res, 400, { error: 'Invalid album id' });
+    }
+    const r = await apiClient.album({ id: albumId, ...(cookie ? { cookie } : {}) });
     const album = normalizeAlbum(r.body?.album || {});
     const songs = Array.isArray(r.body?.songs) ? r.body.songs : [];
     const tracks = songs.map(normalizeTrack).filter((t) => t.id);
@@ -104,27 +113,29 @@ async function handleRequest(req, res) {
   if (pathname === '/song/url') {
     const id = url.searchParams.get('id') || '';
     const level = url.searchParams.get('level') || 'standard';
-    if (!id) return sendJson(res, 400, { error: 'Missing song id' });
+    if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+      return sendJson(res, 400, { error: 'Invalid song id' });
+    }
 
     const authOpt = cookie ? { cookie } : {};
     let item = null;
     let lastCode = 0;
 
     try {
-      const r = await api.song_url({ id, br: 320000, ...authOpt });
+      const r = await apiClient.song_url({ id, br: 320000, ...authOpt });
       item = Array.isArray(r.body?.data) ? r.body.data[0] : null;
       lastCode = r.body?.code || 0;
     } catch (err) {
-      console.error('[ncm-api] song_url error:', id, err?.body?.msg || err?.message || err);
+      console.error('[ncm-api] song_url error:', id, err?.body?.msg || err?.message || 'error');
     }
 
     if (!item || !item.url) {
       try {
-        const r = await api.song_url_v1({ id, level, ...authOpt });
+        const r = await apiClient.song_url_v1({ id, level, ...authOpt });
         item = Array.isArray(r.body?.data) ? r.body.data[0] : null;
         lastCode = r.body?.code || lastCode;
       } catch (err) {
-        console.error('[ncm-api] song_url_v1 fallback error:', id, err?.body?.msg || err?.message || err);
+        console.error('[ncm-api] song_url_v1 fallback error:', id, err?.body?.msg || err?.message || 'error');
       }
     }
 
@@ -141,15 +152,30 @@ async function handleRequest(req, res) {
   return sendJson(res, 404, { error: `Unknown route: ${pathname}` });
 }
 
-const server = http.createServer((req, res) => {
-  handleRequest(req, res).catch((err) => {
-    const status = Number(err?.status) || 502;
-    const message = err?.body?.msg || err?.message || String(err);
-    console.error('[ncm-api] error:', req.url, message);
-    sendJson(res, status >= 400 && status < 600 ? status : 502, { error: message });
+export function createServer(apiClient = api) {
+  return http.createServer({ maxHeaderSize: 16384 }, (req, res) => {
+    handleRequest(req, res, apiClient).catch((err) => {
+      const status = Number(err?.status) || 502;
+      const message = err?.body?.msg || err?.message || 'Upstream error';
+      console.error('[ncm-api] error:', req.url, message);
+      sendJson(res, status >= 400 && status < 600 ? status : 502, { error: message });
+    });
   });
-});
+}
 
-server.listen(PORT, HOST, () => {
-  console.log(`[ncm-api] listening on http://${HOST}:${PORT}`);
-});
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+if (isMain) {
+  const server = createServer();
+  const shutdown = (sig) => {
+    console.log(`[ncm-api] received ${sig}, closing server`);
+    const forceTimer = setTimeout(() => process.exit(0), 1500);
+    forceTimer.unref();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+
+  server.listen(PORT, HOST, () => {
+    console.log(`[ncm-api] listening on http://${HOST}:${PORT}`);
+  });
+}

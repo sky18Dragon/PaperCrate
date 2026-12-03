@@ -28,3 +28,13 @@ node_modules/
 poc_output/
 .cache/
 .local/
+
+# macOS App & DMG build artifacts
+mac-bridge/macos-app/.build/
+mac-bridge/packaging/dist/
+mac-bridge/packaging/work/
+mac-bridge/packaging/.cache/
+*.app/
+*.dmg
+*.dmg.sha256
+*.icns

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import io
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
+
+from .config import FONTS_DIR
 
 BSP_W = 480
 BSP_H = 800
@@ -19,6 +24,7 @@ BOLD_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
     ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
     ("/System/Library/Fonts/PingFang.ttc", 0),
+    ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
 )
 
 REGULAR_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
@@ -27,9 +33,14 @@ REGULAR_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
     ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
     ("/System/Library/Fonts/PingFang.ttc", 0),
+    ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
 )
 
 MONO_FONT_PATH = "/System/Library/Fonts/Menlo.ttc"
+
+_FRAME_CACHE_LOCK = threading.Lock()
+_FRAME_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_FRAME_CACHE_MAX = 32
 
 
 def _make_gray4_palette() -> Image.Image:
@@ -42,8 +53,22 @@ def _make_gray4_palette() -> Image.Image:
 _GRAY4_PALETTE = _make_gray4_palette()
 
 
+def _bundled_font_candidates(bold: bool, mono: bool = False) -> list[tuple[str, int]]:
+    if FONTS_DIR is None or not FONTS_DIR.exists():
+        return []
+    if mono:
+        names = ["Menlo.ttc", "JetBrainsMono-Bold.ttf", "JetBrainsMono-Regular.ttf"]
+        return [(str(FONTS_DIR / n), 0) for n in names if (FONTS_DIR / n).exists()]
+    names = [
+        ("Hiragino Sans GB.ttc", 2 if bold else 0),
+        ("STHeiti Medium.ttc", 1 if bold else 0),
+        ("NotoSansCJKsc-Bold.otf" if bold else "NotoSansCJKsc-Regular.otf", 0),
+    ]
+    return [(str(FONTS_DIR / n), idx) for n, idx in names if (FONTS_DIR / n).exists()]
+
+
 def _load_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    candidates = BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES
+    candidates = [*_bundled_font_candidates(bold=bold, mono=False), *(BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES)]
     for path_str, index in candidates:
         if Path(path_str).exists():
             try:
@@ -54,6 +79,11 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont
 
 
 def _load_mono_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    for path_str, index in _bundled_font_candidates(bold=bold, mono=True):
+        try:
+            return ImageFont.truetype(path_str, size=size, index=index)
+        except OSError:
+            continue
     if Path(MONO_FONT_PATH).exists():
         try:
             return ImageFont.truetype(MONO_FONT_PATH, size=size, index=1 if bold else 0)
@@ -465,7 +495,52 @@ def render_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
     return _quantize_gray4_l(canvas) if fmt == "gray4" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
 
+def _model_cache_key(model: RenderModel, orient: str, fmt: str) -> str:
+    h = hashlib.sha1()
+    for field in (
+        orient,
+        fmt,
+        model.shelf_label,
+        model.mode_label,
+        model.album_name,
+        model.track_title,
+        model.artist,
+        str(int(model.playing)),
+        str(model.album_index),
+        str(model.album_count),
+        str(model.track_index),
+        str(model.track_count),
+        str(model.publish_time),
+        str(model.battery_pct),
+        str(int(model.ext_power)),
+    ):
+        h.update(field.encode("utf-8", errors="replace"))
+        h.update(b"\x00")
+    if model.cover_bytes:
+        h.update(hashlib.sha1(model.cover_bytes).digest())
+    return h.hexdigest()
+
+
+def clear_render_cache() -> None:
+    with _FRAME_CACHE_LOCK:
+        _FRAME_CACHE.clear()
+
+
 def render_bsp_payload(model: RenderModel, orient: str, fmt: str) -> bytes:
+    key = _model_cache_key(model, orient, fmt)
+    with _FRAME_CACHE_LOCK:
+        cached = _FRAME_CACHE.get(key)
+        if cached is not None:
+            _FRAME_CACHE.move_to_end(key)
+            return cached
+
     img = render_card_image(model, orient=orient, fmt=fmt)
     bsp_img = orient_to_bsp(img, orient=orient)
-    return pack_gray4_96k(bsp_img) if fmt == "gray4" else pack_mono_48k(bsp_img)
+    payload = pack_gray4_96k(bsp_img) if fmt == "gray4" else pack_mono_48k(bsp_img)
+
+    with _FRAME_CACHE_LOCK:
+        _FRAME_CACHE[key] = payload
+        _FRAME_CACHE.move_to_end(key)
+        while len(_FRAME_CACHE) > _FRAME_CACHE_MAX:
+            _FRAME_CACHE.popitem(last=False)
+    return payload

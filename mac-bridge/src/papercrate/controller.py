@@ -1,19 +1,65 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import ipaddress
 import json
+import logging
+import os
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import httpx
+from PIL import Image
 
 from .album_player import AlbumPlayer, TrackItem
-from .config import COOKIE_FILE, COVER_CACHE_DIR, DEFAULT_FALLBACK_ALBUM_IDS, NCM_API_URL
+from .cache_manager import CacheManager, write_private_bytes
+from .config import (
+    ADMIN_TOKEN,
+    APP_MODE,
+    AUDIO_CACHE_DIR,
+    CACHE_MAX_MB,
+    COOKIE_FILE,
+    COVER_CACHE_DIR,
+    CRED_SOCKET_PATH,
+    DEFAULT_FALLBACK_ALBUM_IDS,
+    MAC_BRIDGE_DIR,
+    NCM_API_URL,
+    PATHS,
+)
+from .credential_store import (
+    CredentialStore,
+    FileCredentialStore,
+    SocketCredentialStore,
+    migrate_legacy_cookie_if_needed,
+)
 from .epd_renderer import RenderModel, render_bsp_payload, render_card_image
 from .media_mirror import MediaMirror
+
+log = logging.getLogger("papercrate.controller")
+
+
+def _is_safe_cover_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_link_local or ip.is_private or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
 
 
 @dataclass
@@ -138,11 +184,41 @@ class PaperCrateController:
         ncm: NcmClient | None = None,
         mirror: MediaMirror | None = None,
         player: AlbumPlayer | None = None,
-        cookie_file: Path = COOKIE_FILE,
+        cookie_file: Path | None = None,
+        credential_store: CredentialStore | None = None,
+        cache_manager: CacheManager | None = None,
+        cover_cache_dir: Path | None = None,
     ) -> None:
         self.ncm = ncm or NcmClient()
         self.mirror = mirror or MediaMirror()
-        self.cookie_file = cookie_file
+        self.cover_cache_dir = cover_cache_dir or COVER_CACHE_DIR
+        self.cover_cache_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_manager = cache_manager or CacheManager(
+            cover_dir=self.cover_cache_dir,
+            audio_dir=AUDIO_CACHE_DIR,
+            max_mb=CACHE_MAX_MB,
+        )
+
+        self.cookie_file = cookie_file or COOKIE_FILE
+        if credential_store is not None:
+            self._credential_store: CredentialStore = credential_store
+        elif cookie_file is None and APP_MODE and CRED_SOCKET_PATH:
+            self._credential_store = SocketCredentialStore(
+                socket_path=Path(CRED_SOCKET_PATH),
+                admin_token=ADMIN_TOKEN,
+                fallback_store=FileCredentialStore(self.cookie_file),
+            )
+            migrate_legacy_cookie_if_needed(
+                target_store=self._credential_store,
+                legacy_paths=[
+                    MAC_BRIDGE_DIR / ".local" / "cookie.local.json",
+                    self.cookie_file,
+                ],
+                marker_path=PATHS.migration_marker,
+            )
+        else:
+            self._credential_store = FileCredentialStore(self.cookie_file)
+
         self._cookie = self._load_cookie()
         self._lock = threading.RLock()
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -152,24 +228,45 @@ class PaperCrateController:
         self._current_cover: bytes | None = None
         self._loaded_album_id: str = ""
         self._device_telemetry: dict[str, Any] = {}
+        self._ws_clients_count: int = 0
+        self._last_device_seen_wall: float | None = None
+        self._last_device_seen_mono: float | None = None
+        self._last_device_ip: str = ""
+        self._last_device_transport: str = ""
+        self._seen_device_ips: set[str] = set()
+        self._last_mirror_check_had_netease = False
 
         self.player = player or AlbumPlayer(
             resolve_url=lambda tid: self.ncm.get_song_url(tid, self._cookie),
             on_track_change=self._on_player_track_change,
+            audio_cache_dir=self.cache_manager.audio_dir,
+            cache_manager=self.cache_manager,
         )
 
     def _load_cookie(self) -> str:
-        if self.cookie_file.exists():
-            try:
-                return str(json.loads(self.cookie_file.read_text("utf-8")).get("cookie", ""))
-            except Exception:
-                return ""
-        return ""
+        try:
+            return str(self._credential_store.load() or "")
+        except Exception:
+            return ""
 
     def save_cookie(self, cookie: str) -> None:
-        self._cookie = cookie
-        self.cookie_file.parent.mkdir(parents=True, exist_ok=True)
-        self.cookie_file.write_text(json.dumps({"cookie": cookie}), encoding="utf-8")
+        with self._lock:
+            self._cookie = cookie
+        self._credential_store.save(cookie)
+
+    def logout(self) -> dict[str, Any]:
+        with self._lock:
+            self._cookie = ""
+            if self.state.mode == "album_player":
+                self.player.stop()
+                self.state.mode = "idle"
+                self.state.playing = False
+                self._loaded_album_id = ""
+                self.state.album_id = ""
+                self.state.frame_ver += 1
+        self._credential_store.delete()
+        counts = self.refresh_shelves()
+        return {"ok": True, "auth": False, "counts": counts}
 
     @property
     def has_auth(self) -> bool:
@@ -197,6 +294,86 @@ class PaperCrateController:
         with self._lock:
             return asdict(self.state)
 
+    def get_current_cover_bytes(self) -> bytes | None:
+        with self._lock:
+            return self._current_cover
+
+    def get_current_cover_png(self, size: int = 160) -> bytes | None:
+        raw = self.get_current_cover_bytes()
+        if not raw:
+            return None
+        try:
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+            img.thumbnail((size, size), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+        except Exception:
+            return None
+
+    def set_ws_client_count(self, count: int) -> None:
+        with self._lock:
+            self._ws_clients_count = max(0, int(count))
+
+    def record_device_activity(self, client_ip: str | None, transport: str) -> None:
+        ip = (client_ip or "").strip()
+        if not ip or ip in ("127.0.0.1", "::1", "testclient"):
+            return
+        with self._lock:
+            self._last_device_seen_wall = time.time()
+            self._last_device_seen_mono = time.monotonic()
+            self._last_device_ip = ip
+            self._last_device_transport = transport
+            self._seen_device_ips.add(ip)
+
+    def get_device_status(self, stale_after_s: float = 45.0) -> dict[str, Any]:
+        with self._lock:
+            now_mono = time.monotonic()
+            recently_seen = (
+                self._last_device_seen_mono is not None
+                and (now_mono - self._last_device_seen_mono) <= stale_after_s
+            )
+            connected = self._ws_clients_count > 0 or recently_seen
+            return {
+                "connected": connected,
+                "ws_clients": self._ws_clients_count,
+                "active_connections": max(self._ws_clients_count, 1 if recently_seen else 0),
+                "last_seen_epoch": self._last_device_seen_wall,
+                "last_client_ip": self._last_device_ip or None,
+                "transport": self._last_device_transport or None,
+                "posture": self._device_telemetry.get("posture"),
+                "battery_pct": self._device_telemetry.get("battery_pct"),
+                "ext_pwr": self._device_telemetry.get("ext_pwr"),
+            }
+
+    def get_mirror_status(self) -> dict[str, Any]:
+        probe = getattr(self.mirror, "probe_capability", None)
+        if callable(probe):
+            cap = probe()
+            if hasattr(cap, "as_dict"):
+                return cap.as_dict()
+        return {
+            "enabled": True,
+            "available": True,
+            "status": "available",
+            "binary_path": "",
+            "version": "",
+            "reason": "",
+        }
+
+    def set_mirror_enabled(self, enabled: bool) -> dict[str, Any]:
+        setter = getattr(self.mirror, "set_enabled", None)
+        if callable(setter):
+            cap = setter(enabled)
+            if not enabled and self.state.mode == "netease_mirror":
+                with self._lock:
+                    self.state.playing = False
+                    self.state.mode = "idle"
+                    self.state.frame_ver += 1
+                self._emit_state()
+            return cap.as_dict() if hasattr(cap, "as_dict") else self.get_mirror_status()
+        return self.get_mirror_status()
+
     def _hash_bytes(self, data: bytes | None) -> str:
         if not data:
             return ""
@@ -205,17 +382,25 @@ class PaperCrateController:
     def _fetch_cover_bytes(self, album: AlbumEntry) -> bytes | None:
         if not album.id:
             return None
-        cache_path = COVER_CACHE_DIR / f"album_{album.id}.jpg"
+        safe_id = "".join(ch for ch in str(album.id) if ch.isalnum() or ch in ("-", "_"))
+        if not safe_id:
+            return None
+        cache_path = self.cover_cache_dir / f"album_{safe_id}.jpg"
         if cache_path.exists() and cache_path.stat().st_size > 256:
+            try:
+                os.utime(cache_path, None)
+            except OSError:
+                pass
             return cache_path.read_bytes()
-        if not album.pic_url:
+        if not album.pic_url or not _is_safe_cover_url(album.pic_url):
             return None
         try:
             url = f"{album.pic_url}?param=500y500" if "?" not in album.pic_url else album.pic_url
             with httpx.Client(timeout=10.0, follow_redirects=True) as c:
                 r = c.get(url)
                 r.raise_for_status()
-                cache_path.write_bytes(r.content)
+                write_private_bytes(cache_path, r.content)
+                self.cache_manager.enforce_limit(protected_paths={cache_path})
                 return r.content
         except Exception:
             return None
@@ -357,11 +542,20 @@ class PaperCrateController:
         self._emit_state()
         return self.get_state_dict()
 
-    def poll_mirror_once(self) -> None:
-        snap = self.mirror.get_snapshot()
+    def poll_mirror_once(self, require_running_app: bool = False) -> None:
+        if require_running_app:
+            try:
+                snap = self.mirror.get_snapshot(require_running_app=True)
+            except TypeError:
+                snap = self.mirror.get_snapshot()
+        else:
+            snap = self.mirror.get_snapshot()
+
         if snap is None or not snap.active_netease:
+            self._last_mirror_check_had_netease = False
             return
 
+        self._last_mirror_check_had_netease = True
         changed = False
         if snap.playing:
             if self.state.mode == "album_player":
@@ -422,13 +616,13 @@ class PaperCrateController:
         if action in ("play", "pause", "next_track", "prev_track"):
             mode = self.state.mode
             if mode == "netease_mirror":
-                self.mirror.send_command(action)
-                if action in ("play", "pause"):
+                ok = self.mirror.send_command(action)
+                if ok and action in ("play", "pause"):
                     with self._lock:
                         self.state.playing = (action == "play")
                         self.state.frame_ver += 1
                     self._emit_state()
-                else:
+                elif ok:
                     self.poll_mirror_once()
                 return self.get_state_dict()
 
@@ -522,7 +716,6 @@ class PaperCrateController:
         return payload, self._hash_bytes(payload), self.state.frame_ver
 
     def render_preview_png(self, orient: str = "landscape", fmt: str = "gray4") -> bytes:
-        import io
         model = self.build_render_model()
         img = render_card_image(model, orient=orient, fmt=fmt)
         buf = io.BytesIO()

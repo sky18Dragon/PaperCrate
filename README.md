@@ -57,29 +57,17 @@ NetEase Cloud Music ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ──�
 
 ## Quick Start
 
-### 1. Install Dependencies & Start the Mac Bridge
+### 1. Install & Launch the PaperCrate Mac Companion App
 
-One-time setup (macOS with Python 3 and Node.js installed):
+1. Download **`PaperCrate-macOS-arm64.dmg`** (Apple Silicon) or **`PaperCrate-macOS-x86_64.dmg`** (Intel) from Releases (requires **macOS 13.0 Ventura or later**; no Python, Node.js, or Homebrew installation required).
+2. Open the `.dmg` and drag **`PaperCrate.app`** into **`/Applications`**.
+3. Double-click **`PaperCrate.app`** — the PaperCrate icon appears in your macOS menu bar and automatically starts the background bridge (`:8787`) and local NetEase API (`:8788`).
+4. Click the menu bar icon:
+   - Choose **「NetEase QR Sign-In」** to scan and sync your personal record shelf (`私人唱片架`).
+   - Copy the displayed **LAN URL** (e.g. `http://192.168.x.x:8787`) if needed for manual Sticky setup, or rely on automatic `_papercrate._tcp.local.` mDNS discovery.
+   - Use **「Open Personal Shelf / Open Web Console」** (`http://127.0.0.1:8787/`) for live Landscape/Portrait e-ink preview and full shelf browsing.
 
-```bash
-cd PaperCrate/mac-bridge
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-(cd ncm-api && npm install)
-
-# Optional: enable automatic mirroring for macOS NeteaseMusic.app
-brew install media-control
-```
-
-Start the companion service:
-
-```bash
-cd PaperCrate
-./mac-bridge/run.sh
-```
-
-- Open the local console URL printed in your terminal (`http://127.0.0.1:8787`) to inspect the live **Landscape / Portrait** preview.
-- Click **「网易云扫码登录」** and scan the QR code with the NetEase Cloud Music mobile app (cookies are stored locally in gitignored `mac-bridge/.local/cookie.local.json`).
+> **Note on local self-built packages**: Development builds created locally without an Apple Developer ID certificate use ad-hoc signing (`--sign -`) and are not Apple-notarized. See [`docs/macos-release-guide.md`](docs/macos-release-guide.md) for Developer ID signing and notarization instructions.
 
 ### 2. Provision reTerminal Sticky
 
@@ -138,10 +126,34 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_mini_json && /tmp/test_mini_json
 
-# Mac Bridge syntax & pytest suite
+### Mac Bridge CLI Mode & Tests
+
+For local source development without building `PaperCrate.app` (requires Python 3.10+ and Node.js):
+
+```bash
+cd PaperCrate/mac-bridge
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+(cd ncm-api && npm install)
+# Optional: brew install media-control
+cd ..
+./mac-bridge/run.sh
+```
+
+Run tests and package verification:
+
+```bash
+# Mac Bridge syntax, Node.js, Python & Swift tests
 node --check mac-bridge/ncm-api/server.mjs
+node --test mac-bridge/tests/test_ncm_api.mjs
 bash -n mac-bridge/run.sh
 cd mac-bridge && PYTHONPATH=src .venv/bin/pytest -v tests/
+cd mac-bridge/macos-app && swift run PaperCrateCoreTestRunner
+
+# Build PaperCrate.app & DMG locally
+bash mac-bridge/packaging/build_app.sh --arch arm64
+bash mac-bridge/scripts/verify_bundle.sh mac-bridge/packaging/dist/arm64/PaperCrate.app arm64
+bash mac-bridge/packaging/build_dmg.sh --arch arm64
 ```
 
 ---
@@ -158,6 +170,13 @@ PaperCrate/
 
 - Protocol contract: [`protocol/spec.md`](protocol/spec.md)
 - Requirements specification: [`docs/requirements.md`](docs/requirements.md)
+- macOS App Product Design: [`docs/macos-app-product-design.md`](docs/macos-app-product-design.md)
+- macOS App Architecture: [`docs/macos-app-architecture.md`](docs/macos-app-architecture.md)
+- macOS Compatibility Matrix: [`docs/macos-compatibility-matrix.md`](docs/macos-compatibility-matrix.md)
+- macOS Build Guide: [`docs/macos-build-guide.md`](docs/macos-build-guide.md)
+- macOS Release & Notarization Guide: [`docs/macos-release-guide.md`](docs/macos-release-guide.md)
+- macOS Test & Performance Report: [`docs/macos-test-report.md`](docs/macos-test-report.md)
+- macOS Migration Guide: [`docs/macos-migration-guide.md`](docs/macos-migration-guide.md)
 - M0 NetEase & Mac PoC: [`docs/m0-poc-report.md`](docs/m0-poc-report.md)
 - M0 Hardware Calibration: [`docs/m0-hw-poc-report.md`](docs/m0-hw-poc-report.md)
 - M4 Acceptance Report: [`docs/m4-acceptance-report.md`](docs/m4-acceptance-report.md)

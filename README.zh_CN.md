@@ -57,29 +57,17 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
 
 ## 快速开始
 
-### 1. 安装依赖并启动 Mac 伴侣服务
+### 1. 安装并启动 PaperCrate Mac 菜单栏伴侣应用
 
-首次使用前请安装运行依赖（需已安装 Python 3 与 Node.js）：
+1. 下载对应架构的安装包 **`PaperCrate-macOS-arm64.dmg`**（Apple Silicon）或 **`PaperCrate-macOS-x86_64.dmg`**（Intel），系统需 **macOS 13.0 Ventura 或更高版本**，普通用户无需安装 Python、Node.js 或 Homebrew。
+2. 双击打开 `.dmg`，将 **`PaperCrate.app`** 拖入 **`/Applications`** 应用程序文件夹。
+3. 双击启动 **`PaperCrate.app`**，应用将自动出现在 macOS 顶部菜单栏，并拉起后台服务（`:8787`）与本地网易云接口（`:8788`）。
+4. 点击菜单栏图标：
+   - 点击 **「网易云扫码登录」** 使用手机网易云音乐 App 扫码同步私人唱片架。
+   - 若设备未通过 `_papercrate._tcp.local.` mDNS 自动发现，可直接在面板点击 **「复制连接地址」** 填入 Sticky 配网页面。
+   - 点击 **「打开私人唱片架 / 打开 Web 控制台」**（`http://127.0.0.1:8787/`）可实时预览横屏 / 竖屏 4 级灰阶效果。
 
-```bash
-cd PaperCrate/mac-bridge
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-(cd ncm-api && npm install)
-
-# 可选：启用 macOS NeteaseMusic.app 桌面端自动镜像
-brew install media-control
-```
-
-启动伴侣服务：
-
-```bash
-cd PaperCrate
-./mac-bridge/run.sh
-```
-
-- 在浏览器打开终端打印的控制台地址（`http://127.0.0.1:8787`），可实时切换查看**横屏 / 竖屏**预览。
-- 点击 **「网易云扫码登录」**，使用网易云音乐手机 App 扫码登录（登录凭证保存在已加入 `.gitignore` 的本地文件 `mac-bridge/.local/cookie.local.json` 中）。
+> **签名提示**：本地自行构建且未配置 Apple Developer ID 证书的安装包仅采用临时 ad-hoc 签名，未经过 Apple 公证；正式对外发布请参考 [`docs/macos-release-guide.md`](docs/macos-release-guide.md)。
 
 ### 2. 为 reTerminal Sticky 配网
 
@@ -138,10 +126,34 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_mini_json && /tmp/test_mini_json
 
-# Mac Bridge 语法检查与 pytest 测试套件
+### Mac Bridge 命令行开发模式与测试
+
+如需基于源码直接调试后台服务（无需重新打包 `.app`，需本机已安装 Python 3.10+ 与 Node.js）：
+
+```bash
+cd PaperCrate/mac-bridge
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+(cd ncm-api && npm install)
+# 可选：brew install media-control
+cd ..
+./mac-bridge/run.sh
+```
+
+运行自动化测试与原生应用本地构建：
+
+```bash
+# Mac Bridge 语法检查、Node.js、Python 与 Swift 测试
 node --check mac-bridge/ncm-api/server.mjs
+node --test mac-bridge/tests/test_ncm_api.mjs
 bash -n mac-bridge/run.sh
 cd mac-bridge && PYTHONPATH=src .venv/bin/pytest -v tests/
+cd mac-bridge/macos-app && swift run PaperCrateCoreTestRunner
+
+# 构建 PaperCrate.app 与 DMG 安装包
+bash mac-bridge/packaging/build_app.sh --arch arm64
+bash mac-bridge/scripts/verify_bundle.sh mac-bridge/packaging/dist/arm64/PaperCrate.app arm64
+bash mac-bridge/packaging/build_dmg.sh --arch arm64
 ```
 
 ---
@@ -158,6 +170,13 @@ PaperCrate/
 
 - 通信协议规范：[`protocol/spec.md`](protocol/spec.md)
 - 需求规格说明：[`docs/requirements.md`](docs/requirements.md)
+- macOS 应用产品设计：[`docs/macos-app-product-design.md`](docs/macos-app-product-design.md)
+- macOS 应用架构说明：[`docs/macos-app-architecture.md`](docs/macos-app-architecture.md)
+- macOS 系统与架构兼容性矩阵：[`docs/macos-compatibility-matrix.md`](docs/macos-compatibility-matrix.md)
+- macOS 应用构建指南：[`docs/macos-build-guide.md`](docs/macos-build-guide.md)
+- macOS 签名、公证与发布指南：[`docs/macos-release-guide.md`](docs/macos-release-guide.md)
+- macOS 测试与性能验收报告：[`docs/macos-test-report.md`](docs/macos-test-report.md)
+- 命令行版迁移指南：[`docs/macos-migration-guide.md`](docs/macos-migration-guide.md)
 - M0 网易云与 Mac 端验证：[`docs/m0-poc-report.md`](docs/m0-poc-report.md)
 - M0 硬件屏幕与 IMU 校准：[`docs/m0-hw-poc-report.md`](docs/m0-hw-poc-report.md)
 - M4 验收报告：[`docs/m4-acceptance-report.md`](docs/m4-acceptance-report.md)

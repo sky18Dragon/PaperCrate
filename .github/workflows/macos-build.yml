@@ -1,0 +1,132 @@
+name: macOS CI Build & Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  unit-tests:
+    name: Unit & Protocol Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Firmware Host C99 Tests
+        run: |
+          clang -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+            firmware/tests/test_posture_fsm.c \
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/posture_fsm.c \
+            -lm -o /tmp/test_posture_fsm && /tmp/test_posture_fsm
+
+          clang -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+            firmware/tests/test_mini_json.c \
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
+            -o /tmp/test_mini_json && /tmp/test_mini_json
+
+      - name: Set up Python & Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Python & Node.js Bridge Tests
+        run: |
+          cd mac-bridge
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+          (cd ncm-api && npm ci)
+          node --check ncm-api/server.mjs
+          node --test tests/test_ncm_api.mjs
+          bash -n run.sh
+          PYTHONPATH=src .venv/bin/pytest -v tests/
+
+      - name: Run Swift Unit Tests
+        run: |
+          cd mac-bridge/macos-app
+          swift run PaperCrateCoreTestRunner
+          swift test
+
+  build-macos-app:
+    name: Build PaperCrate.app (${{ matrix.arch }})
+    needs: unit-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            uv_arch: aarch64
+            node_arch: arm64
+          - arch: x86_64
+            runner: macos-15-intel
+            uv_arch: x86_64
+            node_arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv & Standalone Python 3.10 (${{ matrix.arch }})
+        run: |
+          source mac-bridge/packaging/versions.env
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv python install "cpython-${PYTHON_VERSION}-macos-${{ matrix.uv_arch }}-none"
+          PY_BIN="$(uv python find cpython-${PYTHON_VERSION}-macos-${{ matrix.uv_arch }}-none)"
+          mkdir -p mac-bridge/packaging/work
+          "${PY_BIN}" -m venv "mac-bridge/packaging/work/venv-${{ matrix.arch }}"
+          "mac-bridge/packaging/work/venv-${{ matrix.arch }}/bin/pip" install -r mac-bridge/requirements.txt
+
+      - name: Fetch Official Standalone Node.js (${{ matrix.arch }})
+        run: |
+          source mac-bridge/packaging/versions.env
+          mkdir -p mac-bridge/packaging/.cache
+          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz" \
+            -o "mac-bridge/packaging/.cache/node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
+
+      - name: Install Production ncm-api Dependencies
+        run: |
+          cd mac-bridge/ncm-api
+          npm ci --omit=dev
+
+      - name: Build media-control with MACOSX_DEPLOYMENT_TARGET=13.0 (if brew/cmake available)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 --branch v0.9.1 https://github.com/ungive/media-control.git /tmp/media-control-src
+          mkdir -p /tmp/media-control-stage/bin /tmp/media-control-stage/lib/media-control /tmp/media-control-stage/Frameworks
+          cmake -S /tmp/media-control-src -B /tmp/media-control-build \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}"
+          cmake --build /tmp/media-control-build --config Release
+          cp /tmp/media-control-src/bin/media-control /tmp/media-control-stage/bin/
+          cp /tmp/media-control-src/lib/media-control/* /tmp/media-control-stage/lib/media-control/ || true
+          cp -R /tmp/media-control-build/MediaRemoteAdapter.framework /tmp/media-control-stage/Frameworks/ || true
+
+      - name: Build PaperCrate.app & DMG (${{ matrix.arch }})
+        run: |
+          source mac-bridge/packaging/versions.env
+          MC_ARGS=()
+          if [[ -f /tmp/media-control-stage/Frameworks/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter ]]; then
+            MC_ARGS=(--media-control-root /tmp/media-control-stage)
+          fi
+          PY_ROOT="$(find "$HOME/.local/share/uv/python" -maxdepth 1 -type d -name "cpython-${PYTHON_VERSION}-macos-${{ matrix.uv_arch }}-none" | head -n 1)"
+          bash mac-bridge/packaging/build_app.sh \
+            --arch "${{ matrix.arch }}" \
+            --python-dir "${PY_ROOT}" \
+            --site-packages "mac-bridge/packaging/work/venv-${{ matrix.arch }}/lib/python3.10/site-packages" \
+            --node-tarball "mac-bridge/packaging/.cache/node-v${NODE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz" \
+            "${MC_ARGS[@]}"
+          bash mac-bridge/scripts/verify_bundle.sh "mac-bridge/packaging/dist/${{ matrix.arch }}/PaperCrate.app" "${{ matrix.arch }}"
+          bash mac-bridge/packaging/build_dmg.sh --arch "${{ matrix.arch }}"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperCrate-macOS-${{ matrix.arch }}
+          path: |
+            mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg
+            mac-bridge/packaging/dist/PaperCrate-macOS-${{ matrix.arch }}.dmg.sha256

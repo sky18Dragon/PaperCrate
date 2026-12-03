@@ -1,15 +1,39 @@
 from __future__ import annotations
 
+import ipaddress
+import os
 import signal
 import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 import httpx
 
+from .cache_manager import CacheManager, write_private_bytes
 from .config import AUDIO_CACHE_DIR
+
+
+def is_safe_remote_audio_url(url: str) -> bool:
+    """Validate audio download URL is http(s) and does not target local/loopback hosts."""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_link_local or ip.is_private or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
 
 
 @dataclass
@@ -27,9 +51,14 @@ class AlbumPlayer:
         self,
         resolve_url: Callable[[str], tuple[str, str] | None],
         on_track_change: Callable[[int, bool], None] | None = None,
+        audio_cache_dir: Path | None = None,
+        cache_manager: CacheManager | None = None,
     ) -> None:
         self._resolve_url = resolve_url
         self._on_track_change = on_track_change
+        self._audio_cache_dir = audio_cache_dir or AUDIO_CACHE_DIR
+        self._audio_cache_dir.mkdir(parents=True, exist_ok=True)
+        self._cache_manager = cache_manager
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._paused = False
@@ -58,6 +87,12 @@ class AlbumPlayer:
         with self._lock:
             return list(self._tracks)
 
+    def active_pid(self) -> int | None:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return self._proc.pid
+            return None
+
     def start_album(self, tracks: list[TrackItem], start_index: int = 0) -> bool:
         if not tracks:
             return False
@@ -73,21 +108,34 @@ class AlbumPlayer:
         return True
 
     def _download_audio(self, track_id: str) -> Path | None:
+        safe_id = "".join(ch for ch in str(track_id) if ch.isalnum() or ch in ("-", "_"))
+        if not safe_id:
+            return None
         for ext in ("mp3", "m4a", "flac", "aac", "wav"):
-            cached = AUDIO_CACHE_DIR / f"{track_id}.{ext}"
+            cached = self._audio_cache_dir / f"{safe_id}.{ext}"
             if cached.exists() and cached.stat().st_size > 1024:
+                try:
+                    os.utime(cached, None)
+                except OSError:
+                    pass
                 return cached
 
         resolved = self._resolve_url(track_id)
         if not resolved:
             return None
         url, audio_type = resolved
+        if not is_safe_remote_audio_url(url):
+            return None
         ext = (audio_type or "mp3").lower().lstrip(".")
-        dest = AUDIO_CACHE_DIR / f"{track_id}.{ext}"
+        if ext not in ("mp3", "m4a", "flac", "aac", "wav"):
+            ext = "mp3"
+        dest = self._audio_cache_dir / f"{safe_id}.{ext}"
         with httpx.Client(timeout=20.0, follow_redirects=True) as client:
             resp = client.get(url)
             resp.raise_for_status()
-            dest.write_bytes(resp.content)
+            write_private_bytes(dest, resp.content)
+        if self._cache_manager is not None:
+            self._cache_manager.enforce_limit(protected_paths={dest})
         return dest
 
     def _play_current(self, gen: int) -> bool:
