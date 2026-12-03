@@ -1,33 +1,67 @@
-# PaperCrate Wi-Fi Protocol Specification (v1)
+# PaperCrate Wi-Fi Protocol Specification (v2)
+
+> Backward-compatible with **v1 (`reterminal-sticky-v1`)**. All existing v1 endpoints, payload sizes, and default behaviors remain unchanged when the optional `profile` query parameter is omitted.
 
 ## 1. Service Discovery & Transport
 
 - **mDNS Service**: `_papercrate._tcp.local`, port `8787` (TXT: `ver=1`, `proto=ws+http`).
-- **Fallback**: Sticky NVS-stored static host/IP (`PAPERCATE_HOST`, port `8787`).
-- **Control Channel**: WebSocket at `ws://<host>:8787/ws`.
+- **Fallback**: Device NVS-stored static host/IP (`PAPERCATE_HOST`, port `8787`).
+- **Control Channel**:
+  - **HTTP Polling + Commands** (used by current firmware clients): `GET /api/health` polling + `POST /api/cmd` JSON commands.
+  - **WebSocket** (also served by Mac Bridge): `ws://<host>:8787/ws` for push `state` broadcasts and JSON `cmd` messages.
 - **Frame Asset Channel**: HTTP/1.1 at `http://<host>:8787`.
 
 ---
 
-## 2. Verified Display Coordinate & Pixel Packing Contract
+## 2. Display Profiles & Pixel Packing Contracts
+
+### 2.1 Profile Summary
+
+| Profile ID (`profile`) | Device | Logical Portrait | Logical Landscape | Wire Size | Formats (`fmt`) & Payload Bytes |
+| --- | --- | --- | --- | --- | --- |
+| `reterminal-sticky-v1` *(default)* | Seeed reTerminal Sticky (3.97" SSD1677) | `480×800` | `800×480` | `480×800` | `mono` (`48000` B) / `gray4` (`96000` B) |
+| `read-pico-v1` | MindReset Read Pico / 小纸 Pico (4.7" E0470) | `684×1216` | `1216×684` | `1216×684` | `mono` (`103968` B) / `gray16` (`415872` B) |
+
+- `gray4` **always** means 4-level / 2 bpp (`reterminal-sticky-v1` only). Read Pico uses the explicit `gray16` format name for 16-level / 4 bpp.
+- Unknown `profile` values or mismatched `(profile, fmt)` pairs (e.g., `profile=read-pico-v1&fmt=gray4` or `profile=reterminal-sticky-v1&fmt=gray16`) are rejected with **HTTP `400`**.
+
+### 2.2 `reterminal-sticky-v1` Coordinate & Packing Contract (Physically Verified)
 
 Verified physically on reTerminal Sticky (`SSD1677`, `bsp_epd` logical `480×800` portrait framebuffer):
 
 - **Portrait orientation** (USB-C bottom, 3 buttons right, `px: 0..479`, `py: 0..799`):
   - `bsp_x = px`, `bsp_y = py`
 - **Landscape orientation** (3 buttons top, USB-C right, `lx: 0..799`, `ly: 0..479`):
-  - `bsp_x = 479 - ly`, `bsp_y = lx`
+  - `bsp_x = 479 - ly`, `bsp_y = lx` (`ROTATE_270`)
 
 Binary payload formats (ready to pass directly to `bsp_epd_update` / `bsp_epd_update_gray4` with zero MCU rotation):
 
-| Format | `fmt` param | Size | Packing |
-| --- | --- | --- | --- |
-| Monochrome | `mono` | `48000` bytes (`60 × 800`) | `1 bpp`, MSB first (`1 = white`, `0 = black`) |
-| 4-Level Grayscale | `gray4` | `96000` bytes (`120 × 800`) | `2 bpp`, MSB first (`0 = black .. 3 = white`) |
+| Format | `fmt` param | Size | Stride | Packing |
+| --- | --- | --- | --- | --- |
+| Monochrome | `mono` | `48000` bytes | `60` B | `1 bpp`, MSB first (`1 = white`, `0 = black`) |
+| 4-Level Grayscale | `gray4` | `96000` bytes | `120` B | `2 bpp`, MSB first (`0 = black .. 3 = white`) |
+
+### 2.3 `read-pico-v1` Coordinate & Packing Contract (Derived from `read_pico_firmware@6a247cc9`)
+
+Derived from `MindReset/read_pico_firmware` (`components/epdiy/src/displays.c`, `components/epdiy/src/epdiy.c`, and `components/read_pico/read_pico_init.c` with `E0470_DISPLAY` `1216×684` and `EPD_ROT_INVERTED_PORTRAIT`). Physical on-device acceptance on Read Pico remains `not_run` until Stage 2.
+
+Because logical portrait width `684` is not divisible by `8`, wire transport **always** uses the native `1216×684` panel orientation (`1216` is divisible by both `8` and `2`), rotated on Mac Bridge:
+
+- **Landscape orientation** (`lx: 0..1215`, `ly: 0..683`, top of portrait rotated 90° CCW to left):
+  - `wire_x = lx`, `wire_y = ly` (identity)
+- **Portrait orientation** (`px: 0..683`, `py: 0..1215`, matching `epdiy.c` `_rotate()` for `EPD_ROT_INVERTED_PORTRAIT`):
+  - `wire_x = py`, `wire_y = 683 - px` (`ROTATE_90`)
+
+Binary payload formats (native `1216×684` row-major, `wire_y` from `0..683`, `wire_x` from `0..1215`):
+
+| Format | `fmt` param | Size | Stride | Packing |
+| --- | --- | --- | --- | --- |
+| Monochrome | `mono` | `103968` bytes | `152` B | `1 bpp`, MSB first (`1 = white`, `0 = black`); MCU expands to 4bpp for `epdiy` |
+| 16-Level Grayscale | `gray16` | `415872` bytes | `608` B | `4 bpp`, `0 = black .. 15 = white`: `byte[y * 608 + x / 2]`, **even `x` in low nibble `[3:0]`**, **odd `x` in high nibble `[7:4]`** (matches `epdiy.c` `epd_draw_pixel` / `epd_copy_to_framebuffer`) |
 
 ---
 
-## 3. WebSocket JSON Messages
+## 3. JSON Messages (`state` & `cmd`)
 
 ### 3.1 Server → Device (`state`)
 
@@ -45,6 +79,7 @@ Binary payload formats (ready to pass directly to `bsp_epd_update` / `bsp_epd_up
   "artist": "周杰伦",
   "track_index": 0,
   "track_count": 10,
+  "publish_time": 973526400000,
   "cover_hash": "a1b2c3d4",
   "frame_ver": 42
 }
@@ -70,15 +105,52 @@ Supported `action` values:
 - `"play"` — explicit resume/play (sent on stable `LANDSCAPE`, never toggle)
 - `"pause"` — explicit pause (sent on stable `PORTRAIT`, never toggle)
 - `"next_track"` / `"prev_track"` — skip track inside active playback
-- `"select_album"` — commit `shelf` (`"crate"` | `"recent"`) + `album_index` after 2-second dwell or tap
-- `"switch_shelf"` — toggle between `"crate"` and `"recent"`
+- `"select_album"` — commit `shelf` (`"crate"`) + `album_index` after 2-second dwell or tap (`autoplay` is disabled when `posture == "portrait"`)
+- `"switch_shelf"` — retained no-op compatibility action
 - `"heartbeat"` — periodic telemetry (`battery_pct`, `ext_pwr`, `posture`)
 
 ---
 
 ## 4. HTTP Endpoints
 
-- `GET /api/health` → `{"ok": true, "mode": "...", "auth": true|false, "crate_count": N, "recent_count": M}`
-- `GET /api/shelf?kind=crate|recent` → JSON array of album metadata (`index`, `id`, `name`, `artist`, `cover_hash`, `track_count`)
-- `GET /api/frame/current?fmt=mono|gray4&orient=landscape|portrait` → binary (`48000` or `96000` bytes), response headers: `X-Frame-Hash`, `X-Frame-Ver`, `Content-Type: application/octet-stream`
-- `GET /api/shelf/{kind}/{index}/frame?fmt=mono|gray4&orient=landscape|portrait` → binary (`48000` or `96000` bytes), response headers: `X-Frame-Hash`, `Content-Type: application/octet-stream`
+- `GET /api/health` →
+  ```json
+  {
+    "ok": true,
+    "lan_ip": "192.168.1.10",
+    "port": 8787,
+    "mode": "album_player",
+    "auth": true,
+    "crate_count": 24,
+    "protocol_version": 2,
+    "capabilities": {
+      "protocol_version": 2,
+      "default_profile": "reterminal-sticky-v1",
+      "profiles": {
+        "reterminal-sticky-v1": {
+          "wire_size": [480, 800],
+          "logical_sizes": {"portrait": [480, 800], "landscape": [800, 480]},
+          "formats": {"mono": {"bytes": 48000, "stride": 60, "bpp": 1}, "gray4": {"bytes": 96000, "stride": 120, "bpp": 2}},
+          "default_fmt": "gray4"
+        },
+        "read-pico-v1": {
+          "wire_size": [1216, 684],
+          "logical_sizes": {"portrait": [684, 1216], "landscape": [1216, 684]},
+          "formats": {"mono": {"bytes": 103968, "stride": 152, "bpp": 1}, "gray16": {"bytes": 415872, "stride": 608, "bpp": 4}},
+          "default_fmt": "gray16"
+        }
+      }
+    },
+    "state": { "...": "..." }
+  }
+  ```
+- `GET /api/shelf?kind=crate` → JSON array of album metadata (`index`, `id`, `name`, `artist`, `track_count`, `publish_time`, `cover_hash`).
+- `POST /api/cmd` → accepts `cmd` JSON object and returns updated `state` JSON.
+- `GET /api/frame/current?fmt=<fmt>&orient=landscape|portrait&profile=<profile>`
+  - Defaults: `profile=reterminal-sticky-v1`, `fmt=gray4`, `orient=landscape`.
+  - Binary payload (`48000`, `96000`, `103968`, or `415872` bytes) with headers: `X-Frame-Hash`, `X-Frame-Ver`, `X-Display-Profile`, `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Bytes`, `Content-Type: application/octet-stream`.
+- `GET /api/shelf/{kind}/{index}/frame?fmt=<fmt>&orient=landscape|portrait&profile=<profile>`
+  - Defaults: `profile=reterminal-sticky-v1`, `fmt=mono`, `orient=landscape`.
+  - Same binary headers and `400` validation on unknown `profile` or invalid `(profile, fmt)`.
+- `GET /api/preview.png?orient=landscape|portrait&fmt=<fmt>&profile=<profile>` (loopback only)
+  - Defaults: `profile=reterminal-sticky-v1`; if `fmt` is omitted, defaults to the profile's `default_fmt` (`gray4` or `gray16`).

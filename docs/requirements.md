@@ -40,3 +40,9 @@
 2. Full-album playback trigger via `orpheus://album/<id>` (direct playback vs page navigation requiring macOS Accessibility fallback).
 3. Local `@neteasecloudmusicapienhanced/api` readiness for `/album`, `/login/qr/*`, `/album/sublist`, `/record/recent/album` and 4-level/1-bit cover preview quality.
 4. (Awaiting USB device) Actual panel controller ID (`0x70`: SSD1677 vs SSD2677), refresh timing, and IMU physical axis orientation.
+
+---
+
+## 4. Hardware Expansion
+
+- For MindReset Read Pico (小纸 Pico, 4.7" 1216×684 16-gray EPD, ESP-IDF `v6.1`) requirements and hardware constraints, see [`docs/read-pico-requirements.md`](read-pico-requirements.md).
