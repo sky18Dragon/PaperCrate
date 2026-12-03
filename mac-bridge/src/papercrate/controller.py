@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -47,6 +48,19 @@ class NcmClient:
 
     def __init__(self, base_url: str = NCM_API_URL) -> None:
         self.base_url = base_url.rstrip("/")
+
+    def wait_ready(self, timeout_s: float = 6.0) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            try:
+                with httpx.Client(timeout=1.0) as c:
+                    r = c.get(f"{self.base_url}/health")
+                    if r.status_code == 200:
+                        return True
+            except Exception:
+                pass
+            time.sleep(0.2)
+        return False
 
     def _headers(self, cookie: str | None) -> dict[str, str]:
         return {"X-NCM-Cookie": cookie} if cookie else {}

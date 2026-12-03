@@ -4,7 +4,6 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const api = require('./node_modules/@neteasecloudmusicapienhanced/api');
-const generateConfig = require('./node_modules/@neteasecloudmusicapienhanced/api/generateConfig.js');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.NCM_API_PORT || 8788);
@@ -157,8 +156,6 @@ const server = http.createServer((req, res) => {
     sendJson(res, status >= 400 && status < 600 ? status : 502, { error: message });
   });
 });
-
-generateConfig().catch((e) => console.error('[ncm-api] generateConfig warn:', e?.message || e));
 
 server.listen(PORT, HOST, () => {
   console.log(`[ncm-api] listening on http://${HOST}:${PORT}`);

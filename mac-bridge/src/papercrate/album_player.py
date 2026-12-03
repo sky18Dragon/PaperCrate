@@ -69,7 +69,8 @@ class AlbumPlayer:
             self._stopping = False
             self._generation += 1
             gen = self._generation
-        return self._play_current(gen)
+        threading.Thread(target=self._play_current, args=(gen,), daemon=True).start()
+        return True
 
     def _download_audio(self, track_id: str) -> Path | None:
         for ext in ("mp3", "m4a", "flac", "aac", "wav"):
@@ -91,7 +92,7 @@ class AlbumPlayer:
 
     def _play_current(self, gen: int) -> bool:
         with self._lock:
-            if gen != self._generation or self._stopping:
+            if gen != self._generation or self._stopping or self._paused:
                 return False
             if self._track_index >= len(self._tracks):
                 self._tracks = []
@@ -109,14 +110,25 @@ class AlbumPlayer:
         if audio_path is None:
             # Skip unplayable/VIP-unavailable track inside album
             with self._lock:
-                if gen != self._generation or self._stopping:
+                if gen != self._generation or self._stopping or self._paused:
                     return False
                 if self._track_index + 1 < len(self._tracks):
                     self._track_index += 1
                     next_gen = self._generation
+                    has_next = True
                 else:
-                    return False
-            return self._play_current(next_gen)
+                    self._tracks = []
+                    self._paused = False
+                    has_next = False
+            if has_next:
+                return self._play_current(next_gen)
+            if self._on_track_change:
+                self._on_track_change(idx, False)
+            return False
+
+        with self._lock:
+            if gen != self._generation or self._stopping or self._paused:
+                return False
 
         proc = subprocess.Popen(
             ["/usr/bin/afplay", str(audio_path)],
@@ -124,7 +136,7 @@ class AlbumPlayer:
             stderr=subprocess.DEVNULL,
         )
         with self._lock:
-            if gen != self._generation or self._stopping:
+            if gen != self._generation or self._stopping or self._paused:
                 proc.terminate()
                 return False
             self._proc = proc
@@ -162,35 +174,51 @@ class AlbumPlayer:
                 self._proc.send_signal(signal.SIGSTOP)
                 self._paused = True
                 return True
+            if self._proc is None and self._tracks and not self._stopping and not self._paused:
+                self._paused = True
+                self._generation += 1
+                return True
             return self._paused
 
     def resume(self) -> bool:
+        gen_to_start: int | None = None
         with self._lock:
             if self._proc and self._paused:
                 self._proc.send_signal(signal.SIGCONT)
                 self._paused = False
                 return True
-            return self._proc is not None
+            if self._proc is None and self._paused and self._tracks and not self._stopping:
+                self._paused = False
+                self._generation += 1
+                gen_to_start = self._generation
+        if gen_to_start is not None:
+            threading.Thread(target=self._play_current, args=(gen_to_start,), daemon=True).start()
+            return True
+        return self._proc is not None
 
     def next_track(self) -> bool:
         with self._lock:
             if not self._tracks:
                 return False
             self._track_index = (self._track_index + 1) % len(self._tracks)
+            self._paused = False
             self._generation += 1
             gen = self._generation
             self._terminate_proc_locked()
-        return self._play_current(gen)
+        threading.Thread(target=self._play_current, args=(gen,), daemon=True).start()
+        return True
 
     def prev_track(self) -> bool:
         with self._lock:
             if not self._tracks:
                 return False
             self._track_index = (self._track_index - 1) % len(self._tracks)
+            self._paused = False
             self._generation += 1
             gen = self._generation
             self._terminate_proc_locked()
-        return self._play_current(gen)
+        threading.Thread(target=self._play_current, args=(gen,), daemon=True).start()
+        return True
 
     def _terminate_proc_locked(self) -> None:
         if self._proc is not None:

@@ -131,6 +131,7 @@ def create_app(controller: PaperCrateController | None = None, enable_background
         zc_tuple = (None, None)
         poll_task = None
         if enable_background:
+            await asyncio.to_thread(ctrl.ncm.wait_ready, 6.0)
             await asyncio.to_thread(ctrl.refresh_shelves)
             zc_tuple = _register_mdns(BRIDGE_PORT)
 
