@@ -101,9 +101,9 @@
       "devices/reterminal-sticky/targets/examples/epd_hello/CMakeLists.txt": "f83386e8a0dca0cbc9bebfd596c65dc99cd5c8230bace53830e9e14efe73ffd9",
       "devices/reterminal-sticky/targets/examples/epd_hello/bsp.cmake": "bfaaddea03e6ec12955fa034c53b97502852226fad306f3415a2b32af358979f",
       "devices/reterminal-sticky/targets/examples/epd_hello/dependencies.lock": "ccbbe6e544f93cd93a15beec3e5a7639d0c1ead0b84d05fa511236c7040d48a2",
-      "devices/reterminal-sticky/targets/examples/epd_hello/main/CMakeLists.txt": "e7854047ac35897c56b415d0e6cab9c4067dd2921314d4cb09c46a2beb755d08",
+      "devices/reterminal-sticky/targets/examples/epd_hello/main/CMakeLists.txt": "5ca8fec3495110013234364fd3f8d69558f40376ad7b436276d8e23830f4f158",
       "devices/reterminal-sticky/targets/examples/epd_hello/main/idf_component.yml": "a1ac7e0cc9e665de3fad35d17619a9285f2f9a93527e7359d3599ef9e16577f4",
-      "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "5b7d4ea5e1fa4d706c20b3943fac9847f48617197ece6452f557cebb119fe899",
+      "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "201e6e187b530065f6086774e994d1b6d827791828a8060fde52e5638f4fc9d2",
       "devices/reterminal-sticky/targets/examples/epd_hello/sdkconfig.defaults": "ff0984eae0b7295588b4d7c52cac2e5d15f51bc0cef7e553cdde8440b50f4a62",
       "devices/reterminal-sticky/targets/target.json": "2289c175a743c8a7642da69e3d6e5fa153f1079a04c250e417d3638c36d38c6f",
       "docs/development/application-workflow.md": "4d29cd892f2418cb79cc20973aa088d5a1b8d18abbd5d631568b677259f22b1e",
@@ -151,9 +151,9 @@
     "devices/reterminal-sticky/targets/examples/epd_hello/CMakeLists.txt": "f83386e8a0dca0cbc9bebfd596c65dc99cd5c8230bace53830e9e14efe73ffd9",
     "devices/reterminal-sticky/targets/examples/epd_hello/bsp.cmake": "bfaaddea03e6ec12955fa034c53b97502852226fad306f3415a2b32af358979f",
     "devices/reterminal-sticky/targets/examples/epd_hello/dependencies.lock": "ccbbe6e544f93cd93a15beec3e5a7639d0c1ead0b84d05fa511236c7040d48a2",
-    "devices/reterminal-sticky/targets/examples/epd_hello/main/CMakeLists.txt": "e7854047ac35897c56b415d0e6cab9c4067dd2921314d4cb09c46a2beb755d08",
+    "devices/reterminal-sticky/targets/examples/epd_hello/main/CMakeLists.txt": "5ca8fec3495110013234364fd3f8d69558f40376ad7b436276d8e23830f4f158",
     "devices/reterminal-sticky/targets/examples/epd_hello/main/idf_component.yml": "a1ac7e0cc9e665de3fad35d17619a9285f2f9a93527e7359d3599ef9e16577f4",
-    "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "5b7d4ea5e1fa4d706c20b3943fac9847f48617197ece6452f557cebb119fe899",
+    "devices/reterminal-sticky/targets/examples/epd_hello/main/main.c": "201e6e187b530065f6086774e994d1b6d827791828a8060fde52e5638f4fc9d2",
     "devices/reterminal-sticky/targets/examples/epd_hello/sdkconfig.defaults": "ff0984eae0b7295588b4d7c52cac2e5d15f51bc0cef7e553cdde8440b50f4a62",
     "devices/reterminal-sticky/targets/target.json": "2289c175a743c8a7642da69e3d6e5fa153f1079a04c250e417d3638c36d38c6f",
     "docs/development/application-workflow.md": "4d29cd892f2418cb79cc20973aa088d5a1b8d18abbd5d631568b677259f22b1e",
@@ -307,7 +307,7 @@
     "version": "ESP-IDF v6.0.2"
   },
   "schema_version": 4,
-  "source_digest": "61d520210b143293e679a365248a7c8ef508e0f05bc4cd1c5cdaae0569806b4f",
+  "source_digest": "8085421d80db2ca9f09fe8f0903113b202e7fff5aa086e2b6e9c2b96b1075bf0",
   "target": "esp-idf/reterminal-sticky",
   "variant": null
 }
