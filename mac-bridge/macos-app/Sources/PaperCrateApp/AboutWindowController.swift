@@ -35,11 +35,12 @@ public final class AboutWindowController: NSWindowController {
         ])
 
         let icon = NSImageView()
-        icon.image = NSApp.applicationIconImage
+        icon.image = AppIconHelper.appIcon(pointSize: 72)
+        icon.imageScaling = .scaleProportionallyUpOrDown
         icon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 64),
-            icon.heightAnchor.constraint(equalToConstant: 64)
+            icon.widthAnchor.constraint(equalToConstant: 72),
+            icon.heightAnchor.constraint(equalToConstant: 72)
         ])
 
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"

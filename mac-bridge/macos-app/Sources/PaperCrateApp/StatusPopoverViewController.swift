@@ -78,6 +78,15 @@ public final class StatusPopoverViewController: NSViewController {
         headerRow.alignment = .centerY
         headerRow.spacing = 8
 
+        let appIconView = NSImageView()
+        appIconView.image = AppIconHelper.appIcon(pointSize: 20)
+        appIconView.imageScaling = .scaleProportionallyUpOrDown
+        appIconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            appIconView.widthAnchor.constraint(equalToConstant: 20),
+            appIconView.heightAnchor.constraint(equalToConstant: 20)
+        ])
+
         let titleLbl = NSTextField(labelWithString: "PaperCrate")
         titleLbl.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
 
@@ -93,6 +102,7 @@ public final class StatusPopoverViewController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        headerRow.addArrangedSubview(appIconView)
         headerRow.addArrangedSubview(titleLbl)
         headerRow.addArrangedSubview(spacer)
         headerRow.addArrangedSubview(statusDot)
