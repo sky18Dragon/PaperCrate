@@ -6,6 +6,7 @@
 #include "bsp_epd.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "mono_expand.h"
 
 #define EPD_IDLE_POWEROFF_MS 8000LL
 
@@ -13,6 +14,7 @@ static uint8_t *s_canvas;
 static uint8_t *s_last_album;
 static bool s_has_last_album;
 static bool s_rails_on;
+static bool s_flip_180;
 static int64_t s_last_present_ms;
 
 /* Compact 5x7 ASCII font (0x20..0x5F, lowercase mapped to uppercase). */
@@ -94,8 +96,14 @@ esp_err_t pico_canvas_init(void)
     memset(s_last_album, 0xFF, BSP_EPD_GRAY16_FRAME_BYTES);
     s_has_last_album = false;
     s_rails_on = false;
+    s_flip_180 = false;
     s_last_present_ms = esp_timer_get_time() / 1000;
     return ESP_OK;
+}
+
+void pico_canvas_set_flip180(bool flip_180)
+{
+    s_flip_180 = flip_180;
 }
 
 static inline void set_pixel(bool landscape, int lx, int ly, uint8_t gray16)
@@ -103,6 +111,10 @@ static inline void set_pixel(bool landscape, int lx, int ly, uint8_t gray16)
     /* Match epdiy EPD_ROT_INVERTED_PORTRAIT & Mac orient_to_wire */
     int nx = landscape ? lx : ly;
     int ny = landscape ? ly : (BSP_EPD_HEIGHT - 1 - lx);
+    if (landscape && s_flip_180) {
+        nx = (BSP_EPD_WIDTH - 1) - nx;
+        ny = (BSP_EPD_HEIGHT - 1) - ny;
+    }
     if (nx < 0 || nx >= BSP_EPD_WIDTH || ny < 0 || ny >= BSP_EPD_HEIGHT) return;
 
     size_t idx = (size_t)ny * BSP_EPD_GRAY16_STRIDE + (size_t)(nx >> 1);
@@ -279,7 +291,10 @@ esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool full_gc
 {
     if (!gray16_415872) return ESP_ERR_INVALID_ARG;
     memcpy(s_canvas, gray16_415872, BSP_EPD_GRAY16_FRAME_BYTES);
-    memcpy(s_last_album, gray16_415872, BSP_EPD_GRAY16_FRAME_BYTES);
+    if (s_flip_180) {
+        pico_gray16_rotate_180(s_canvas, BSP_EPD_GRAY16_FRAME_BYTES);
+    }
+    memcpy(s_last_album, s_canvas, BSP_EPD_GRAY16_FRAME_BYTES);
     s_has_last_album = true;
     esp_err_t err = bsp_epd_update_gray16(s_canvas, full_gc16);
     mark_presented(err);

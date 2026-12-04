@@ -11,6 +11,9 @@ extern "C" {
 
 esp_err_t pico_canvas_init(void);
 
+/* Enable or disable 180-degree panel flip (used for 90 deg CW landscape with USB-C on top). */
+void pico_canvas_set_flip180(bool flip_180);
+
 void pico_canvas_render_setup(bool landscape);
 void pico_canvas_render_status(bool landscape, const char *headline, const char *line1, const char *line2);
 void pico_canvas_render_sleep(bool landscape);

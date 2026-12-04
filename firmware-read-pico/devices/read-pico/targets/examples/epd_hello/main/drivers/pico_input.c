@@ -59,7 +59,7 @@ static void reset_touch_state(void)
     s_hold_ms = 0;
 }
 
-pico_input_event_t pico_input_poll(cst836u_handle_t tp, bool landscape, uint32_t dt_ms)
+pico_input_event_t pico_input_poll(cst836u_handle_t tp, bool landscape, bool landscape_flip_180, uint32_t dt_ms)
 {
     if (!tp) return PICO_INPUT_NONE;
 
@@ -129,8 +129,9 @@ pico_input_event_t pico_input_poll(cst836u_handle_t tp, bool landscape, uint32_t
         int adx = abs(dx);
         int ady = abs(dy);
 
-        /* Landscape uses rotated 90 deg CCW coordinates: logical horizontal axis runs along +dy. */
-        int horiz = landscape ? dy : dx;
+        /* 90 deg CCW landscape (flip=false) maps horizontal X along +dy;
+         * 90 deg CW landscape (flip=true, USB-C on top) maps horizontal X along -dy. */
+        int horiz = landscape ? (landscape_flip_180 ? -dy : dy) : dx;
         int a_horiz = abs(horiz);
         int a_perp = landscape ? adx : ady;
 

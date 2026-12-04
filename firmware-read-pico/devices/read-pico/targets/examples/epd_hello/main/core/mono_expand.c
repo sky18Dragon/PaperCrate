@@ -18,3 +18,52 @@ void pico_mono_to_gray16(const uint8_t *mono_src, uint8_t *gray16_dst, size_t mo
         gray16_dst[i * 4U + 3U] = k_pair_to_4bpp[b & 0x03U];
     }
 }
+
+static inline uint8_t swap_nibbles(uint8_t b)
+{
+    return (uint8_t)(((b & 0x0FU) << 4) | ((b >> 4) & 0x0FU));
+}
+
+static inline uint8_t reverse_bits8(uint8_t b)
+{
+    b = (uint8_t)(((b & 0xF0U) >> 4) | ((b & 0x0FU) << 4));
+    b = (uint8_t)(((b & 0xCCU) >> 2) | ((b & 0x33U) << 2));
+    b = (uint8_t)(((b & 0xAAU) >> 1) | ((b & 0x55U) << 1));
+    return b;
+}
+
+void pico_gray16_rotate_180(uint8_t *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    size_t i = 0;
+    size_t j = len - 1U;
+    while (i < j) {
+        uint8_t a = swap_nibbles(buf[i]);
+        uint8_t b = swap_nibbles(buf[j]);
+        buf[i] = b;
+        buf[j] = a;
+        i++;
+        j--;
+    }
+    if (i == j) {
+        buf[i] = swap_nibbles(buf[i]);
+    }
+}
+
+void pico_mono_rotate_180(uint8_t *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    size_t i = 0;
+    size_t j = len - 1U;
+    while (i < j) {
+        uint8_t a = reverse_bits8(buf[i]);
+        uint8_t b = reverse_bits8(buf[j]);
+        buf[i] = b;
+        buf[j] = a;
+        i++;
+        j--;
+    }
+    if (i == j) {
+        buf[i] = reverse_bits8(buf[i]);
+    }
+}

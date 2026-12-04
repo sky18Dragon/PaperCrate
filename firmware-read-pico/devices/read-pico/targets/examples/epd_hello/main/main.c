@@ -20,6 +20,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "mono_expand.h"
 #include "net/pico_bridge_client.h"
 #include "net/pico_wifi.h"
 #include "posture_fsm.h"
@@ -108,7 +109,7 @@ void app_main(void)
 
     if (hw && hw->sensor_ready) {
         sc7a20h_sample_t acc = {0};
-        for (int i = 0; i < 18; i++) {
+        for (int i = 0; i < 24; i++) {
             bool ok = (read_pico_accel_read(hw->sensor, &acc) == ESP_OK);
             float ax = ok ? ((float)acc.x_mg / 1000.0f) : 0.0f;
             float ay = ok ? ((float)acc.y_mg / 1000.0f) : 0.0f;
@@ -118,14 +119,19 @@ void app_main(void)
                 ESP_LOGI(TAG, "SC7A20H initial device frame: X=%dmg Y=%dmg Z=%dmg",
                          acc.x_mg, acc.y_mg, acc.z_mg);
             }
+            if (fsm.stable != POSTURE_UNKNOWN) {
+                break;
+            }
             vTaskDelay(pdMS_TO_TICKS(LOOP_PERIOD_MS));
         }
     }
 
-    bool landscape = (fsm.stable != POSTURE_PORTRAIT);
+    bool landscape = (fsm.stable == POSTURE_LANDSCAPE);
+    bool landscape_flip_180 = (landscape && fsm.landscape_flip_180);
+    pico_canvas_set_flip180(landscape && landscape_flip_180);
     bool boot_key2 = hw && hw->touch_ready && pico_input_key2_held_at_boot(hw->touch);
-    ESP_LOGI(TAG, "Boot posture=%s (landscape=%d) boot_key2=%d",
-             posture_name(fsm.stable), landscape, boot_key2);
+    ESP_LOGI(TAG, "Boot posture=%s (landscape=%d flip180=%d) boot_key2=%d",
+             posture_name(fsm.stable), landscape, landscape_flip_180, boot_key2);
     log_heap_telemetry("pre_wifi");
 
     pico_wifi_cfg_t wifi_cfg = {0};
@@ -187,19 +193,34 @@ void app_main(void)
             posture_event_t pe = posture_fsm_update_accel_only(&fsm, LOOP_PERIOD_MS, ax, ay, az, ok);
 
             if (pe == POSTURE_EVT_LANDSCAPE) {
+                bool was_landscape = landscape;
                 landscape = true;
+                landscape_flip_180 = fsm.landscape_flip_180;
+                pico_canvas_set_flip180(landscape_flip_180);
                 int target_idx = pending_confirm ? browse_idx : bstate.album_index;
                 pending_confirm = false;
-                ESP_LOGI(TAG, "Posture -> LANDSCAPE (play idx=%d)", target_idx);
-                if (pico_bridge_send_cmd(&wifi_cfg, "play", "crate", target_idx, "landscape",
-                                         batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                    refresh_gray16 = true;
+                ESP_LOGI(TAG, "Posture -> LANDSCAPE (flip180=%d X=%dmg Y=%dmg Z=%dmg idx=%d)",
+                         landscape_flip_180, acc.x_mg, acc.y_mg, acc.z_mg, target_idx);
+                if (bstate.compatible) {
+                    if (!was_landscape) {
+                        if (pico_bridge_send_cmd(&wifi_cfg, "play", "crate", target_idx, "landscape",
+                                                 batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
+                            refresh_gray16 = true;
+                        }
+                    } else {
+                        refresh_gray16 = true;
+                        force_gc16 = true;
+                    }
                 }
             } else if (pe == POSTURE_EVT_PORTRAIT) {
                 landscape = false;
+                landscape_flip_180 = false;
+                pico_canvas_set_flip180(false);
                 pending_confirm = false;
-                ESP_LOGI(TAG, "Posture -> PORTRAIT (pause)");
-                if (pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index, "portrait",
+                ESP_LOGI(TAG, "Posture -> PORTRAIT (pause, X=%dmg Y=%dmg Z=%dmg)",
+                         acc.x_mg, acc.y_mg, acc.z_mg);
+                if (bstate.compatible &&
+                    pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index, "portrait",
                                          batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
                     refresh_gray16 = true;
                 }
@@ -208,7 +229,7 @@ void app_main(void)
 
         /* 2. Touch swipe / tap & bezel KEY1/KEY2/KEY3 */
         pico_input_event_t ie = (hw && hw->touch_ready)
-            ? pico_input_poll(hw->touch, landscape, LOOP_PERIOD_MS)
+            ? pico_input_poll(hw->touch, landscape, landscape_flip_180, LOOP_PERIOD_MS)
             : PICO_INPUT_NONE;
 
         if (ie == PICO_INPUT_KEY2_LONG) {
@@ -326,6 +347,9 @@ void app_main(void)
         /* 5. Execute chosen EPD update */
         if (refresh_fast_browse && bstate.compatible) {
             if (pico_bridge_fetch_shelf_mono(&wifi_cfg, "crate", browse_idx, landscape, rx_mono) == ESP_OK) {
+                if (landscape && landscape_flip_180) {
+                    pico_mono_rotate_180(rx_mono, BSP_EPD_MONO_FRAME_BYTES);
+                }
                 pico_canvas_blit_raw_mono(rx_mono, false);
             }
         } else if (refresh_gray16 && bstate.compatible) {

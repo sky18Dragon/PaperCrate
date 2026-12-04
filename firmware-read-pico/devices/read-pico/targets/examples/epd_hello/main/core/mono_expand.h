@@ -14,6 +14,12 @@ extern "C" {
  */
 void pico_mono_to_gray16(const uint8_t *mono_src, uint8_t *gray16_dst, size_t mono_bytes);
 
+/** Rotate a packed 4bpp native Read Pico buffer 180 degrees in-place. */
+void pico_gray16_rotate_180(uint8_t *buf, size_t len);
+
+/** Rotate a 1bpp MSB-first native Read Pico buffer 180 degrees in-place. */
+void pico_mono_rotate_180(uint8_t *buf, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

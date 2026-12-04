@@ -1,7 +1,11 @@
 /*
  * PaperCrate pure-C99 accelerometer-only posture state machine for Read Pico (SC7A20H).
  * SC7A20H has no gyroscope; this path never synthesizes or zero-fills gyro readings.
- * Zero platform dependencies so it runs identically on ESP32-S3 and macOS host tests.
+ *
+ * Verified Read Pico device coordinates from read_pico_accel_read() + hardware test:
+ *   +X = portrait top (long 1216 px axis; upright on stand measured X=+862mg, Y=-3mg, Z=+361mg)
+ *   +Y = portrait left / USB-C edge (short 684 px axis; 90 deg CW landscape = +Y, 90 deg CCW = -Y)
+ *   +Z = face-up normal out of glass (flat on desk measured X=28mg, Y=-76mg, Z=+900mg)
  */
 #pragma once
 
@@ -30,6 +34,8 @@ typedef enum {
 typedef struct {
     posture_t stable;
     posture_t last_cand;
+    bool landscape_flip_180;
+    bool last_cand_flip_180;
     uint32_t cand_ms;
     uint32_t posture_cooldown_ms;
     uint32_t invalid_streak;

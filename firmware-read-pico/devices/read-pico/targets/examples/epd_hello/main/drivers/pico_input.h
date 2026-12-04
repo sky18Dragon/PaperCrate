@@ -24,7 +24,7 @@ typedef enum {
 bool pico_input_key2_held_at_boot(cst836u_handle_t tp);
 
 /* Poll CST836U touch & capacitive bezel keys every loop tick (`dt_ms`). */
-pico_input_event_t pico_input_poll(cst836u_handle_t tp, bool landscape, uint32_t dt_ms);
+pico_input_event_t pico_input_poll(cst836u_handle_t tp, bool landscape, bool landscape_flip_180, uint32_t dt_ms);
 
 #ifdef __cplusplus
 }

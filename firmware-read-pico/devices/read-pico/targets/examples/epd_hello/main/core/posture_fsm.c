@@ -28,6 +28,8 @@ void posture_fsm_init(posture_fsm_t *fsm)
     memset(fsm, 0, sizeof(*fsm));
     fsm->stable = POSTURE_UNKNOWN;
     fsm->last_cand = POSTURE_UNKNOWN;
+    fsm->landscape_flip_180 = false;
+    fsm->last_cand_flip_180 = false;
     fsm->tilt_enabled = false;
 }
 
@@ -53,7 +55,9 @@ static posture_t classify_candidate(posture_t current_stable, float ax, float ay
         return POSTURE_UNKNOWN;
     }
 
-    float phi_deg = atan2f(abs_ay, abs_ax) * (180.0f / (float)M_PI);
+    /* Read Pico device axes: X = portrait vertical (long), Y = portrait horizontal (short).
+     * phi = angle from Y axis: 0 deg when |ay| dominates (landscape), 90 deg when |ax| dominates (portrait). */
+    float phi_deg = atan2f(abs_ax, abs_ay) * (180.0f / (float)M_PI);
 
     if (current_stable == POSTURE_LANDSCAPE) {
         if (phi_deg <= LANDSCAPE_EXIT_DEG) return POSTURE_LANDSCAPE;
@@ -71,10 +75,17 @@ static posture_t classify_candidate(posture_t current_stable, float ax, float ay
     return POSTURE_UNKNOWN;
 }
 
+static bool landscape_needs_flip180(float lp_y)
+{
+    /* +Y points out of the left (USB-C) edge: 90 deg CW landscape puts USB-C on top (+Y > 0 -> flip 180). */
+    return lp_y > 0.0f;
+}
+
 static void reset_dwell(posture_fsm_t *fsm)
 {
     fsm->cand_ms = 0;
     fsm->last_cand = POSTURE_UNKNOWN;
+    fsm->last_cand_flip_180 = false;
 }
 
 static float window_max_span(const posture_fsm_t *fsm)
@@ -153,17 +164,26 @@ posture_event_t posture_fsm_update_accel_only(posture_fsm_t *fsm, uint32_t dt_ms
         return POSTURE_EVT_NONE;
     }
 
-    if (cand != fsm->last_cand) {
+    bool cand_flip = (cand == POSTURE_LANDSCAPE) ? landscape_needs_flip180(fsm->lp_y) : false;
+
+    if (cand != fsm->last_cand || (cand == POSTURE_LANDSCAPE && cand_flip != fsm->last_cand_flip_180)) {
         fsm->last_cand = cand;
+        fsm->last_cand_flip_180 = cand_flip;
         fsm->cand_ms = dt_ms;
     } else {
         fsm->cand_ms += dt_ms;
     }
 
-    if (cand != fsm->stable &&
+    bool changed = (cand != fsm->stable) ||
+                   (cand == POSTURE_LANDSCAPE && cand_flip != fsm->landscape_flip_180);
+
+    if (changed &&
         fsm->cand_ms >= POSTURE_STABLE_MS &&
         fsm->posture_cooldown_ms == 0) {
         fsm->stable = cand;
+        if (cand == POSTURE_LANDSCAPE) {
+            fsm->landscape_flip_180 = cand_flip;
+        }
         fsm->cand_ms = 0;
         fsm->posture_cooldown_ms = POSTURE_COOLDOWN_MS;
         if (cand == POSTURE_LANDSCAPE) return POSTURE_EVT_LANDSCAPE;
