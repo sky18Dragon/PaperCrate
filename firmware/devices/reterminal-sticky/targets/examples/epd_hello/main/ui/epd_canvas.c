@@ -364,6 +364,44 @@ void epd_canvas_render_sleep(bool landscape)
     draw_text_wrapped(landscape, margin, y + 18, "PRESS AI KEY TO WAKE", 2, 0, tw, 24, 2);
 }
 
+static void draw_offline_icon(bool landscape, int x, int y, uint8_t gray4)
+{
+    /* Crisp 10x10 'X' disconnect mark (2px diagonal stroke). */
+    for (int i = 0; i < 9; i++) {
+        fill_rect(landscape, x + i, y + i, 2, 2, gray4);
+        fill_rect(landscape, x + (8 - i), y + i, 2, 2, gray4);
+    }
+}
+
+void epd_canvas_overlay_offline(bool landscape)
+{
+    if (!s_gray4 || !s_mono_curr) return;
+
+    /* Badge geometry: 12px pad + 10px icon + 8px gap + 82px "OFFLINE" (scale=2) + 12px pad = 124x30 */
+    const int bw = 124;
+    const int bh = 30;
+
+    if (landscape) {
+        /* Landscape (800x480): replace top-left PLAYING/PAUSED badge (x=456..558, y=20..50)
+         * while keeping right-aligned track counter (x>=695) and cover/divider intact. */
+        fill_rect(true, 456, 18, 184, 34, 3);
+        const int bx = 456;
+        const int by = 20;
+        draw_rect(true, bx, by, bw, bh, 2, 0);
+        draw_offline_icon(true, bx + 12, by + 10, 0);
+        draw_text(true, bx + 30, by + 8, "OFFLINE", 2, 0, 90);
+    } else {
+        /* Portrait (480x800): replace left prompt ("横置放入播放", x=24..120) inside
+         * the bottom black status bar (y=752..800), leaving right battery indicator (x>=380) intact. */
+        fill_rect(false, 16, 756, 336, 40, 0);
+        const int bx = 24;
+        const int by = 761;
+        draw_rect(false, bx, by, bw, bh, 2, 3);
+        draw_offline_icon(false, bx + 12, by + 10, 3);
+        draw_text(false, bx + 30, by + 8, "OFFLINE", 2, 3, 90);
+    }
+}
+
 esp_err_t epd_canvas_present_fast(void)
 {
     esp_err_t err = bsp_epd_update(s_mono_curr, s_has_prev ? s_mono_prev : NULL, !s_has_prev);

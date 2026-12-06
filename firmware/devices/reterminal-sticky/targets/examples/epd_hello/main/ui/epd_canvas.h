@@ -35,6 +35,10 @@ void epd_canvas_render_setup(bool landscape);
 void epd_canvas_render_status(bool landscape, const char *headline, const char *line1, const char *line2);
 void epd_canvas_render_sleep(bool landscape);
 
+/* Overlay an OFFLINE status badge onto the retained album gray4 framebuffer
+ * without wiping the current cover art or track/album details. */
+void epd_canvas_overlay_offline(bool landscape);
+
 esp_err_t epd_canvas_present_fast(void);
 esp_err_t epd_canvas_present_gray4(void);
 
