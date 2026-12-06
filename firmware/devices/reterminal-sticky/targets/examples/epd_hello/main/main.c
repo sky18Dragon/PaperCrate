@@ -101,6 +101,9 @@ void app_main(void)
     int last_frame_ver = -1;
     int offline_misses = 0;
     bool shown_offline = false;
+    bool has_album_frame = false;
+    bool last_frame_landscape = landscape;
+    bool offline_overlay_dirty = false;
     bool pending_confirm = false;
     bool initial_posture_synced = false;
     int browse_idx = 0;
@@ -134,7 +137,9 @@ void app_main(void)
                                            "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
                     refresh_gray4 = true;
                 }
-            } else if ((pe == POSTURE_EVT_TILT_NEXT || pe == POSTURE_EVT_TILT_PREV) && bstate.album_count > 0) {
+            } else if (!shown_offline &&
+                       (pe == POSTURE_EVT_TILT_NEXT || pe == POSTURE_EVT_TILT_PREV) &&
+                       bstate.album_count > 0) {
                 if (!pending_confirm) {
                     browse_idx = bstate.album_index;
                 }
@@ -161,7 +166,7 @@ void app_main(void)
                                            posture_name(fsm.stable), batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
                     refresh_gray4 = true;
                 }
-            } else if (bstate.album_count > 0) {
+            } else if (!shown_offline && bstate.album_count > 0) {
                 if (!pending_confirm) {
                     browse_idx = bstate.album_index;
                 }
@@ -193,7 +198,10 @@ void app_main(void)
         } else if (ke == KEY_EVT_AI_SHORT) {
             pending_confirm = false;
             refresh_gray4 = true;
-        } else if ((ke == KEY_EVT_UP_SHORT || ke == KEY_EVT_DOWN_SHORT) && bstate.album_count > 0) {
+            poll_ms = shown_offline ? OFFLINE_RETRY_MS : HEALTH_POLL_MS;
+        } else if (!shown_offline &&
+                   (ke == KEY_EVT_UP_SHORT || ke == KEY_EVT_DOWN_SHORT) &&
+                   bstate.album_count > 0) {
             if (!pending_confirm) {
                 browse_idx = bstate.album_index;
             }
@@ -245,7 +253,8 @@ void app_main(void)
                                                posture_name(fsm.stable), batt.soc_pct, batt.ext_power, &bstate);
                     }
                 }
-                if (shown_offline || bstate.frame_ver != last_frame_ver) {
+                if (shown_offline || offline_overlay_dirty || !has_album_frame ||
+                    landscape != last_frame_landscape || bstate.frame_ver != last_frame_ver) {
                     shown_offline = false;
                     refresh_gray4 = true;
                 }
@@ -253,10 +262,17 @@ void app_main(void)
                 offline_misses++;
                 if (offline_misses >= 3 && !shown_offline) {
                     shown_offline = true;
-                    snprintf(line1, sizeof(line1), "STICKY IP: %s", ip_str);
-                    snprintf(line2, sizeof(line2), "TARGET: HTTP://%s:%u", wifi_cfg.host, wifi_cfg.port);
-                    epd_canvas_render_status(landscape, "WAITING FOR MAC BRIDGE", line1, line2);
-                    epd_canvas_present_fast();
+                    if (has_album_frame) {
+                        ESP_LOGW(TAG, "Bridge offline; keeping current album frame with OFFLINE status");
+                        epd_canvas_overlay_offline(last_frame_landscape);
+                        offline_overlay_dirty = true;
+                        epd_canvas_present_gray4();
+                    } else {
+                        snprintf(line1, sizeof(line1), "STICKY IP: %s", ip_str);
+                        snprintf(line2, sizeof(line2), "TARGET: HTTP://%s:%u", wifi_cfg.host, wifi_cfg.port);
+                        epd_canvas_render_status(landscape, "WAITING FOR MAC BRIDGE", line1, line2);
+                        epd_canvas_present_fast();
+                    }
                 }
             }
         }
@@ -268,8 +284,14 @@ void app_main(void)
             }
         } else if (refresh_gray4) {
             if (bridge_client_fetch_current_gray4(&wifi_cfg, landscape, rx_gray4) == ESP_OK) {
-                last_frame_ver = bstate.frame_ver;
-                epd_canvas_blit_raw_gray4(rx_gray4);
+                if (epd_canvas_blit_raw_gray4(rx_gray4) == ESP_OK) {
+                    last_frame_ver = bstate.frame_ver;
+                    has_album_frame = true;
+                    last_frame_landscape = landscape;
+                    offline_overlay_dirty = false;
+                    shown_offline = false;
+                    offline_misses = 0;
+                }
             }
         }
 
