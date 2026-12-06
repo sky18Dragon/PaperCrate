@@ -1,0 +1,38 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char ssid[33];
+    char pass[65];
+    char host[64];
+    uint16_t port;
+    bool valid;
+} pico_wifi_cfg_t;
+
+esp_err_t pico_wifi_init_nvs(void);
+esp_err_t pico_wifi_load_config(pico_wifi_cfg_t *out);
+esp_err_t pico_wifi_save_config(const pico_wifi_cfg_t *cfg);
+esp_err_t pico_wifi_clear_config(void);
+
+esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power);
+void pico_wifi_stop(void);
+void pico_wifi_set_power_save(bool ext_power);
+bool pico_wifi_is_connected(void);
+void pico_wifi_get_ip(char *buf, size_t len);
+
+/* Blocking SoftAP captive provisioning portal ("PaperCrate-Setup", http://192.168.4.1).
+ * Saves to NVS and restarts the MCU on POST /save. */
+void pico_wifi_start_portal(const pico_wifi_cfg_t *existing);
+
+#ifdef __cplusplus
+}
+#endif

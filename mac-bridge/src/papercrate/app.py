@@ -22,6 +22,7 @@ from .config import (
     PREFERRED_IFACE,
 )
 from .controller import PaperCrateController
+from .epd_renderer import DEFAULT_PROFILE, DISPLAY_PROFILES, DisplayProfile, validate_profile_format
 from .logging_utils import configure_logging
 from .network_utils import MdnsManager, list_lan_interfaces, resolve_lan_ip
 
@@ -162,6 +163,24 @@ def _validate_command_payload(payload: Any) -> dict[str, Any]:
     return cleaned
 
 
+def _validate_profile_or_400(profile: str, fmt: str) -> DisplayProfile:
+    try:
+        return validate_profile_format(profile, fmt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _frame_headers(prof: DisplayProfile, frame_hash: str, ver: int, byte_len: int) -> dict[str, str]:
+    return {
+        "X-Frame-Hash": frame_hash,
+        "X-Frame-Ver": str(ver),
+        "X-Display-Profile": prof.profile_id,
+        "X-Frame-Width": str(prof.wire_width),
+        "X-Frame-Height": str(prof.wire_height),
+        "X-Frame-Bytes": str(byte_len),
+    }
+
+
 def _get_lan_ip(preferred_iface: str = PREFERRED_IFACE, advertise_ip: str = ADVERTISE_IP) -> str:
     return resolve_lan_ip(preferred_iface=preferred_iface, advertise_ip=advertise_ip)
 
@@ -275,6 +294,10 @@ def create_app(
         <button id="btnPause">暂停</button>
         <button id="btnNext">下一曲</button>
         <button class="sec" id="btnOrient">横屏/竖屏预览</button>
+        <select id="selProfile" aria-label="设备型号" style="padding:7px 10px; border-radius:6px; border:1px solid rgba(127,127,127,0.45); background:transparent; color:inherit;">
+          <option value="reterminal-sticky-v1">Sticky 3.97" (4阶灰度)</option>
+          <option value="read-pico-v1">小纸 Pico 4.7" (16阶灰度)</option>
+        </select>
         <button class="sec" id="btnRefresh">刷新专辑库</button>
         <button class="sec" id="btnQr">网易云扫码登录</button>
         <button class="sec" id="btnLogout">退出登录</button>
@@ -282,8 +305,8 @@ def create_app(
       <div id="qrBox" style="margin-top:12px;"></div>
     </div>
     <div class="card">
-      <div><strong>EPD 实时预览 (4阶灰度)</strong></div>
-      <img id="preview" class="epd" src="/api/preview.png?orient=landscape&fmt=gray4" />
+      <div><strong id="previewLabel">EPD 实时预览 (4阶灰度)</strong></div>
+      <img id="preview" class="epd" src="/api/preview.png?orient=landscape&fmt=gray4&profile=reterminal-sticky-v1" />
     </div>
   </div>
   <div class="card" style="margin-top:20px;">
@@ -292,6 +315,7 @@ def create_app(
   </div>
 <script>
 let previewOrient = 'landscape';
+let previewProfile = 'reterminal-sticky-v1';
 function clearNode(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
@@ -337,7 +361,12 @@ async function refreshUi() {
   ]);
   line2.className = 'meta';
 
-  document.getElementById('preview').src = `/api/preview.png?orient=${encodeURIComponent(previewOrient)}&fmt=gray4&t=${Date.now()}`;
+  const isPico = previewProfile === 'read-pico-v1';
+  const previewFmt = isPico ? 'gray16' : 'gray4';
+  document.getElementById('previewLabel').textContent = isPico
+    ? 'EPD 实时预览 · 小纸 Pico (16阶灰度)'
+    : 'EPD 实时预览 · Sticky (4阶灰度)';
+  document.getElementById('preview').src = `/api/preview.png?orient=${encodeURIComponent(previewOrient)}&fmt=${previewFmt}&profile=${encodeURIComponent(previewProfile)}&t=${Date.now()}`;
   const shelf = await fetch('/api/shelf?kind=crate').then(r => r.json());
   const listEl = document.getElementById('shelfList');
   clearNode(listEl);
@@ -415,6 +444,7 @@ document.getElementById('btnPlay').addEventListener('click', () => cmd('play'));
 document.getElementById('btnPause').addEventListener('click', () => cmd('pause'));
 document.getElementById('btnNext').addEventListener('click', () => cmd('next_track'));
 document.getElementById('btnOrient').addEventListener('click', () => { previewOrient = previewOrient === 'landscape' ? 'portrait' : 'landscape'; refreshUi(); });
+document.getElementById('selProfile').addEventListener('change', (e) => { previewProfile = e.target.value; refreshUi(); });
 document.getElementById('btnRefresh').addEventListener('click', refreshShelf);
 document.getElementById('btnQr').addEventListener('click', startQr);
 document.getElementById('btnLogout').addEventListener('click', logoutAccount);
@@ -443,8 +473,16 @@ setInterval(refreshUi, 4000);
             "mode": st["mode"],
             "auth": ctrl.has_auth,
             "crate_count": len(ctrl.shelves["crate"]),
+            "protocol_version": 2,
+            "profiles": list(DISPLAY_PROFILES.keys()),
             "state": st,
         }
+
+    @app.get("/api/capabilities")
+    def capabilities(request: Request):
+        _require_device_auth(request, effective_device_token)
+        ctrl.record_device_activity(request.client.host if request.client else None, "http")
+        return ctrl.get_capabilities()
 
     @app.get("/api/admin/status")
     def admin_status(request: Request):
@@ -579,16 +617,18 @@ setInterval(refreshUi, 4000);
     @app.get("/api/frame/current")
     def frame_current(
         request: Request,
-        fmt: str = Query("gray4", pattern="^(mono|gray4)$"),
+        fmt: str = Query("gray4"),
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
+        profile: str = Query(DEFAULT_PROFILE),
     ):
         _require_device_auth(request, effective_device_token)
+        prof = _validate_profile_or_400(profile, fmt)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient)
+        raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient, profile=prof.profile_id)
         return Response(
             content=raw,
             media_type="application/octet-stream",
-            headers={"X-Frame-Hash": frame_hash, "X-Frame-Ver": str(ver)},
+            headers=_frame_headers(prof, frame_hash, ver, len(raw)),
         )
 
     @app.get("/api/shelf/{kind}/{index}/frame")
@@ -596,28 +636,41 @@ setInterval(refreshUi, 4000);
         request: Request,
         kind: str,
         index: int,
-        fmt: str = Query("mono", pattern="^(mono|gray4)$"),
+        fmt: str = Query("mono"),
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
+        profile: str = Query(DEFAULT_PROFILE),
     ):
         _require_device_auth(request, effective_device_token)
         if kind != "crate":
             raise HTTPException(status_code=400, detail="Invalid shelf kind")
+        prof = _validate_profile_or_400(profile, fmt)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient, shelf_kind=kind, index=index)
+        raw, frame_hash, ver = ctrl.render_frame_bytes(
+            fmt=fmt,
+            orient=orient,
+            shelf_kind=kind,
+            index=index,
+            profile=prof.profile_id,
+        )
         return Response(
             content=raw,
             media_type="application/octet-stream",
-            headers={"X-Frame-Hash": frame_hash, "X-Frame-Ver": str(ver)},
+            headers=_frame_headers(prof, frame_hash, ver, len(raw)),
         )
 
     @app.get("/api/preview.png")
     def preview_png(
         request: Request,
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
-        fmt: str = Query("gray4", pattern="^(mono|gray4)$"),
+        fmt: str | None = Query(None),
+        profile: str = Query(DEFAULT_PROFILE),
     ):
         _require_loopback(request, effective_admin_token)
-        return Response(content=ctrl.render_preview_png(orient=orient, fmt=fmt), media_type="image/png")
+        try:
+            png = ctrl.render_preview_png(orient=orient, fmt=fmt, profile=profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return Response(content=png, media_type="image/png")
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):

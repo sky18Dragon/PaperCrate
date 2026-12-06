@@ -31,6 +31,7 @@ for req in \
   "${CONTENTS}/Resources/AppIcon.icns" \
   "${CONTENTS}/Resources/THIRD_PARTY_LICENSES.txt" \
   "${CONTENTS}/Resources/assets/favicon.png" \
+  "${CONTENTS}/Resources/assets/papercrate-icon.png" \
   "${RUNTIME}/manifest.json" \
   "${RUNTIME}/python/bin/python3.10" \
   "${RUNTIME}/python/lib/libpython3.10.dylib" \

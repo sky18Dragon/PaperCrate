@@ -12,7 +12,7 @@ PaperCrate macOS 菜单栏应用（`PaperCrate.app`）是 **Seeed Studio reTermi
 
 1. 下载 `PaperCrate-macOS-arm64.dmg`（或 CI 生成的 `x86_64` 安装包）。
 2. 将 `PaperCrate.app` 拖入 `/Applications`。
-3. 双击启动应用；顶部菜单栏出现 PaperCrate 黑胶唱片箱单色模板图标（自动适配浅色 / 深色模式与 Retina 显示器）。
+3. 双击启动应用；顶部菜单栏与弹出状态面板使用「概念 B · 白桦木唱片箱」品牌图标（`PaperCrate.app` 同步内置匹配 macOS 规范的 `AppIcon.icns`，适配 Retina 显示器）。
 4. 后台服务自动就绪后，点击菜单栏图标打开状态面板：
    - 点击 **「网易云扫码登录」**，通过原生二维码窗口扫码同步私人唱片架。
    - 在 reTerminal Sticky 配网或自动 mDNS 发现阶段，可直接在面板查看局域网连接地址（如 `http://192.168.x.x:8787`）并一键复制。

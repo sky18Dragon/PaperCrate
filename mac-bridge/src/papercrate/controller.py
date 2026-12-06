@@ -37,7 +37,15 @@ from .credential_store import (
     SocketCredentialStore,
     migrate_legacy_cookie_if_needed,
 )
-from .epd_renderer import RenderModel, render_bsp_payload, render_card_image
+from .epd_renderer import (
+    DEFAULT_PROFILE,
+    DISPLAY_PROFILES,
+    RenderModel,
+    get_display_profile,
+    render_bsp_payload,
+    render_card_image,
+    validate_profile_format,
+)
 from .media_mirror import MediaMirror
 
 log = logging.getLogger("papercrate.controller")
@@ -710,14 +718,40 @@ class PaperCrateController:
                 cover_bytes=self._current_cover,
             )
 
-    def render_frame_bytes(self, fmt: str, orient: str, shelf_kind: str | None = None, index: int | None = None) -> tuple[bytes, str, int]:
+    def get_capabilities(self) -> dict[str, Any]:
+        return {
+            "protocol_version": 2,
+            "default_profile": DEFAULT_PROFILE,
+            "profiles": {
+                pid: prof.to_capability_dict()
+                for pid, prof in DISPLAY_PROFILES.items()
+            },
+        }
+
+    def render_frame_bytes(
+        self,
+        fmt: str,
+        orient: str,
+        shelf_kind: str | None = None,
+        index: int | None = None,
+        profile: str = DEFAULT_PROFILE,
+    ) -> tuple[bytes, str, int]:
+        validate_profile_format(profile, fmt)
         model = self.build_render_model(shelf_kind=shelf_kind, index=index)
-        payload = render_bsp_payload(model, orient=orient, fmt=fmt)
+        payload = render_bsp_payload(model, orient=orient, fmt=fmt, profile=profile)
         return payload, self._hash_bytes(payload), self.state.frame_ver
 
-    def render_preview_png(self, orient: str = "landscape", fmt: str = "gray4") -> bytes:
+    def render_preview_png(
+        self,
+        orient: str = "landscape",
+        fmt: str | None = None,
+        profile: str = DEFAULT_PROFILE,
+    ) -> bytes:
+        prof = get_display_profile(profile)
+        effective_fmt = fmt or prof.default_fmt
+        validate_profile_format(profile, effective_fmt)
         model = self.build_render_model()
-        img = render_card_image(model, orient=orient, fmt=fmt)
+        img = render_card_image(model, orient=orient, fmt=effective_fmt, profile=profile)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue()

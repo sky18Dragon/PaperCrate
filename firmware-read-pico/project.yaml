@@ -1,0 +1,28 @@
+{
+  "brief": {
+    "bom": [],
+    "name": "read-pico",
+    "purpose": null,
+    "scenarios": [],
+    "target_users": []
+  },
+  "cli": {
+    "contract": 4,
+    "version": "0.5.1"
+  },
+  "device": "read-pico",
+  "example": "epd_hello",
+  "interfaces": [
+    "display"
+  ],
+  "schema_version": 4,
+  "secrets": {},
+  "skills": [],
+  "target": "esp-idf/read-pico",
+  "toolchain": {
+    "name": "esp-idf",
+    "source": "devices/read-pico/targets/README.md",
+    "target": "esp32s3",
+    "version": "6.1"
+  }
+}

@@ -4,9 +4,18 @@
   <p><a href="README.md">English</a> | <strong>简体中文</strong></p>
 </div>
 
-基于 **Seeed Studio reTerminal Sticky（3.97 寸 SSD1677 墨水屏）** 与 macOS 伴侣端打造的 Wi-Fi 桌面电子纸唱片架，与 **网易云音乐** 深度同步。
+基于 **Seeed Studio reTerminal Sticky（3.97 寸 SSD1677 4 阶灰度）** 与 **MindReset 小纸 Pico / Read Pico（4.7 寸 E0470 16 阶灰度）**，配合 macOS 伴侣端打造的 Wi-Fi 桌面电子纸唱片架，与 **网易云音乐** 深度同步。
 
 PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放姿态：竖直拿起设备，像端详实体唱片封套一样翻阅私人唱片架与发行信息；选好后横放在桌面底座上，就像把唱片放入桌面 CD/DVD 播放机开始播放，并可直接左右滑动切换曲目。
+
+---
+
+## 支持的硬件规格
+
+| 设备 | 屏幕与 Profile | 分辨率与帧格式 | SDK 与固件工程 | 传感器与交互 |
+| --- | --- | --- | --- | --- |
+| **Seeed Studio reTerminal Sticky** | `3.97"` SSD1677（`reterminal-sticky-v1`） | `480×800`，`mono`（`48 KB`）/ `gray4`（`96 KB`） | [firmware/](firmware/)（`esp-idf/reterminal-sticky`，ESP-IDF `v6.0.2`） | 六轴 `LSM6DS3TR-C`（姿态+轻倾）、`GT911` 触控、`UP`/`DOWN`/`AI` 按键、`BQ27220` |
+| **MindReset 小纸 Pico（Read Pico）** | `4.7"` E0470（`read-pico-v1`） | `1216×684`，`mono`（`104 KB`）/ `gray16`（`416 KB`） | [firmware-read-pico/](firmware-read-pico/)（`esp-idf/read-pico`，ESP-IDF `v6.1`） | 三轴 `SC7A20H`（纯加速计姿态+横屏 180° 自动翻转）、`CST836U` 触控与底座 `KEY1`/`KEY2`/`KEY3`、`CW32L010` PMU 与出厂 VCOM |
 
 ---
 
@@ -30,7 +39,7 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
   - **无边框瑞士网格排版**：以 Sticky 的物理外壳充当画框，配合满宽封面与长标题 2 行自适应折行，保持版面平衡。
   - **双阈值抗发虚量化**：针对 `SSD1677` 墨水屏特性，白底正文统一量化为纯黑（`v < 165`），黑底反白条与状态徽章使用独立保白阈值（`v > 105`），保证 `14–16 px` 中英文字迹锐利清晰。
   - **快慢双刷与 PSRAM 帧缓存**：切碟浏览先使用 `1-bit` Floyd-Steinberg 快刷帧（`48 KB`），停留 `2 s`（或轻点屏幕确认）后自动升级为 4 级灰阶精刷帧（`96 KB`）；ESP32-S3 端内置 16 槽位 PSRAM LRU 缓存。
-  - **固件原生系统页**：设备端原生绘制 `PAPERCRATE WIFI SETUP`、`CONNECTING WIFI...`、`WAITING FOR MAC BRIDGE` 与 `PAPERCRATE SLEEPING` 等纯黑 `1-bit` 状态页。
+  - **固件原生系统页**：设备端原生绘制 `PAPERCRATE WIFI SETUP`、`CONNECTING WIFI...`、`WAITING FOR MAC BRIDGE`、`INCOMPATIBLE BRIDGE` 与 `PAPERCRATE SLEEPING`（小纸 Pico 断网时支持保留最后一张封面的 `OFFLINE` 底部提示条）。
 - **Mac 双模播放引擎**：
   - **直接专辑播放**：通过本地 Node `@neteasecloudmusicapienhanced/api` 服务（`:8788`）拉取完整专辑曲目与音频流，缓存在 `.cache/audio/` 并由 macOS `/usr/bin/afplay` 顺序播放。
   - **网易云桌面端镜像**：当你在 Mac 上直接使用 `NeteaseMusic.app` 播放时，通过 `media-control` 自动同步歌曲信息与封面，并转发播放、暂停、上一曲、下一曲控制。
@@ -46,11 +55,11 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
 ## 系统架构
 
 ```text
-网易云音乐 ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ──▶ reTerminal Sticky (ESP32-S3)
-               ├─ ncm-api (:8788)      HTTP JSON + WS +   ├─ LSM6DS3TR-C 姿态状态机
-               ├─ FastAPI + mDNS (:8787) 48 KB / 96 KB    ├─ GT911 触控滑动与轻点
-               ├─ Pillow 1-bit/gray4   原始 EPD 帧数据     ├─ 16 槽位 PSRAM 帧缓存
-               └─ afplay / media-control                  └─ 3.97" SSD1677 + BQ27220 电量计
+网易云音乐 ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ─┬─▶ reTerminal Sticky (ESP32-S3, IDF v6.0.2)
+               ├─ ncm-api (:8788)      HTTP v2 +     │   └─ LSM6DS3TR-C + GT911 + 3.97" gray4
+               ├─ FastAPI + mDNS (:8787) 多设备帧    └─▶ 小纸 Pico / Read Pico (ESP32-S3, IDF v6.1)
+               ├─ Pillow mono/gray4/gray16               └─ SC7A20H 纯加速计 + CST836U + 4.7" gray16
+               └─ afplay / media-control
 ```
 
 ---
@@ -91,6 +100,21 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
 | **`AI` 长按 2 秒** | 显示休眠页并进入深度休眠（按 `AI` 键唤醒） |
 | **开机按住 `UP` / 同时长按 `UP + DOWN` 2 秒** | 重新进入 `PaperCrate-Setup` Wi-Fi 配网门户 |
 
+### 4. 小纸 Pico（Read Pico）配网与交互操作
+
+1. 通电开机（首次无配置自动进入 `PaperCrate-Setup`；此后随时可**长按底座中间 `KEY2` 1.5 秒**或**开机按住 `KEY2`** 重新进入配网）。
+2. 连接热点 **`PaperCrate-Setup`**，浏览器访问 `http://192.168.4.1`，填写 **2.4 GHz Wi-Fi** 与 Mac 局域网 IP（端口 `8787`）。
+
+| 操作 | 响应动作 |
+| --- | --- |
+| **横放桌面底座（顺时针 USB-C 朝上 / 逆时针 USB-C 朝下，稳定 `800 ms`）** | 自动正向翻转 `1216×684` 横屏播放机视图并自动开播 / 恢复播放 |
+| **竖直拿起（`KEY1`/`KEY2`/`KEY3` 在底部，稳定 `800 ms`）** | 暂停播放并切换为 `684×1216` 竖屏唱片封套视图 |
+| **横屏 / 竖屏左右滑动** | 横屏：按实际朝向自动适配上一首/下一首；竖屏：快刷切碟（`mono` `MODE_DU` → 停留 `2 s` 或轻点升级 `gray16`） |
+| **`KEY1` / `KEY3` 短按** | 上一张（`KEY1`）/ 下一张（`KEY3`）专辑（`mono` 快刷预览 → `2 s` 或轻点确认） |
+| **`KEY2` 短按** | 手动触发一次 16 阶灰度 `MODE_GC16` 全屏精刷 |
+| **`KEY2` 长按 `1.5 s` / 开机按住** | 进入 `PaperCrate-Setup` Wi-Fi 配网门户 |
+| **电源键短按（PMU）** | 显示 `PAPERCRATE SLEEPING` 并进入浅睡（**Mac 音乐继续播放不暂停**）；再按电源键唤醒 |
+
 ---
 
 ## 开发、编译与验证
@@ -110,10 +134,27 @@ cd devices/reterminal-sticky/targets/examples/epd_hello
 idf.py -B ../../../../../.codecraft/builds/reterminal-sticky/epd_hello -p "$PORT" flash
 ```
 
+### 小纸 Pico 固件编译与烧录（`esp-idf/read-pico`，ESP-IDF `v6.1`）
+
+小纸 Pico 使用独立的 `ESP-IDF v6.1` 环境，请勿与 Sticky 的 `v6.0.2` 混用：
+
+```bash
+source ~/.espressif/v6.1/esp-idf/export.sh
+cd firmware-read-pico
+codecraft lock-project . --toolchain
+codecraft build-project .
+
+# 查看 USB 串口并使用构建产物 flash_args 烧录（切勿使用 erase-flash）
+ls /dev/cu.usbmodem*
+PORT=/dev/cu.usbmodemXXXX
+(cd .codecraft/builds/read-pico/epd_hello && \
+  python -m esptool --chip esp32s3 -p "$PORT" -b 460800 --before default-reset --after hard-reset write-flash @flash_args)
+```
+
 ### 主机 C99 与 Mac Bridge 测试
 
 ```bash
-# 主机 C99 单元测试（姿态状态机 + 轻量 JSON 解析器）
+# Sticky 主机 C99 单元测试
 clang -std=c99 -Wall -Wextra -Werror \
   -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
   firmware/tests/test_posture_fsm.c \
@@ -125,6 +166,26 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware/tests/test_mini_json.c \
   firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_mini_json && /tmp/test_mini_json
+
+# 小纸 Pico 主机 C99 单元测试（纯加速计姿态 FSM、1bpp/180° 旋转、mini_json）
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+  firmware-read-pico/tests/test_posture_fsm_accel.c \
+  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/posture_fsm.c \
+  -lm -o /tmp/test_pico_posture && /tmp/test_pico_posture
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+  firmware-read-pico/tests/test_mono_expand.c \
+  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mono_expand.c \
+  -o /tmp/test_pico_mono && /tmp/test_pico_mono
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+  firmware-read-pico/tests/test_mini_json.c \
+  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mini_json.c \
+  -o /tmp/test_pico_json && /tmp/test_pico_json
+```
 
 ### Mac Bridge 命令行开发模式与测试
 
@@ -162,14 +223,16 @@ bash mac-bridge/packaging/build_dmg.sh --arch arm64
 
 ```text
 PaperCrate/
-├── firmware/     # CodeCraft ESP-IDF v6.0.2 工程（外设驱动、姿态状态机、Wi-Fi/HTTP 同步、EPD 系统页）
-├── mac-bridge/   # FastAPI 伴侣服务端、Pillow 1-bit/gray4 墨水屏渲染器、ncm-api Node 服务
-├── protocol/     # HTTP/WebSocket JSON 与 48 KB/96 KB 帧缓冲通信协议（spec.md）
-└── docs/         # 需求规格、M0 硬件与网易云验证、M4 验收报告与项目视觉资源
+├── firmware/           # Sticky ESP-IDF v6.0.2 工程（外设驱动、六轴姿态状态机、Wi-Fi/HTTP、EPD UI）
+├── firmware-read-pico/ # 小纸 Pico ESP-IDF v6.1 工程（BSP/VCOM 门控、SC7A20H 纯加速计 FSM、CST836U/PMU、gray16 UI）
+├── mac-bridge/         # FastAPI 伴侣服务端、多设备 Pillow 渲染器、ncm-api Node 服务、macOS 应用
+├── protocol/           # 协议 v2 HTTP/WS 与 Sticky/小纸 Pico 帧缓冲规范（spec.md）
+└── docs/               # 需求规格、验收报告、macOS 指南与项目视觉资源
 ```
 
 - 通信协议规范：[`protocol/spec.md`](protocol/spec.md)
-- 需求规格说明：[`docs/requirements.md`](docs/requirements.md)
+- 需求规格说明：[`docs/requirements.md`](docs/requirements.md) 与 [`docs/read-pico-requirements.md`](docs/read-pico-requirements.md)
+- 小纸 Pico 验收报告：[`docs/read-pico-acceptance-report.md`](docs/read-pico-acceptance-report.md)
 - macOS 应用产品设计：[`docs/macos-app-product-design.md`](docs/macos-app-product-design.md)
 - macOS 应用架构说明：[`docs/macos-app-architecture.md`](docs/macos-app-architecture.md)
 - macOS 系统与架构兼容性矩阵：[`docs/macos-compatibility-matrix.md`](docs/macos-compatibility-matrix.md)

@@ -4,7 +4,14 @@ from fastapi.testclient import TestClient
 from papercrate.album_player import TrackItem
 from papercrate.app import create_app
 from papercrate.controller import AlbumEntry, PaperCrateController
-from papercrate.epd_renderer import GRAY4_BYTES, MONO_BYTES
+from papercrate.epd_renderer import (
+    DEFAULT_PROFILE,
+    GRAY4_BYTES,
+    MONO_BYTES,
+    PICO_GRAY16_BYTES,
+    PICO_MONO_BYTES,
+    PICO_PROFILE,
+)
 from papercrate.media_mirror import MirrorSnapshot
 
 
@@ -202,3 +209,59 @@ def test_portrait_select_and_play_restart_when_resume_false(tmp_path):
     st = ctrl.handle_command({"action": "play", "shelf": "crate", "album_index": 0, "posture": "landscape"})
     assert st["playing"] is True
     assert player.playing is True
+
+
+def test_read_pico_profile_capabilities_frames_and_rejections(tmp_path):
+    client, _, _, _ = _make_client(tmp_path)
+
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    h = r_health.json()
+    assert h["protocol_version"] == 2
+    assert DEFAULT_PROFILE in h["profiles"]
+    assert PICO_PROFILE in h["profiles"]
+
+    r_cap = client.get("/api/capabilities")
+    assert r_cap.status_code == 200
+    cap = r_cap.json()
+    assert cap["protocol_version"] == 2
+    assert cap["default_profile"] == DEFAULT_PROFILE
+    assert cap["profiles"][DEFAULT_PROFILE]["formats"]["mono"]["bytes"] == MONO_BYTES
+    assert cap["profiles"][DEFAULT_PROFILE]["formats"]["gray4"]["bytes"] == GRAY4_BYTES
+    assert cap["profiles"][PICO_PROFILE]["wire_size"] == [1216, 684]
+    assert cap["profiles"][PICO_PROFILE]["formats"]["mono"]["bytes"] == PICO_MONO_BYTES
+    assert cap["profiles"][PICO_PROFILE]["formats"]["gray16"]["bytes"] == PICO_GRAY16_BYTES
+
+    # Legacy Sticky request without profile stays unchanged
+    r_sticky = client.get("/api/frame/current?fmt=gray4&orient=landscape")
+    assert r_sticky.status_code == 200
+    assert len(r_sticky.content) == GRAY4_BYTES
+    assert r_sticky.headers["X-Display-Profile"] == DEFAULT_PROFILE
+    assert r_sticky.headers["X-Frame-Bytes"] == str(GRAY4_BYTES)
+
+    # Read Pico mono & gray16 frames
+    r_pico_mono = client.get(f"/api/shelf/crate/0/frame?profile={PICO_PROFILE}&fmt=mono&orient=portrait")
+    assert r_pico_mono.status_code == 200
+    assert len(r_pico_mono.content) == PICO_MONO_BYTES
+    assert r_pico_mono.headers["X-Display-Profile"] == PICO_PROFILE
+    assert r_pico_mono.headers["X-Frame-Width"] == "1216"
+    assert r_pico_mono.headers["X-Frame-Height"] == "684"
+    assert r_pico_mono.headers["X-Frame-Bytes"] == str(PICO_MONO_BYTES)
+
+    r_pico_gray = client.get(f"/api/frame/current?profile={PICO_PROFILE}&fmt=gray16&orient=landscape")
+    assert r_pico_gray.status_code == 200
+    assert len(r_pico_gray.content) == PICO_GRAY16_BYTES
+    assert r_pico_gray.headers["X-Display-Profile"] == PICO_PROFILE
+    assert r_pico_gray.headers["X-Frame-Bytes"] == str(PICO_GRAY16_BYTES)
+
+    # Preview PNG defaults to gray16 for read-pico-v1
+    r_prev = client.get(f"/api/preview.png?profile={PICO_PROFILE}&orient=portrait")
+    assert r_prev.status_code == 200
+    assert r_prev.headers["content-type"].startswith("image/png")
+
+    # Unknown profile and mismatched (profile, fmt) are rejected with 400
+    assert client.get("/api/frame/current?profile=unknown-v1&fmt=mono&orient=landscape").status_code == 400
+    assert client.get(f"/api/frame/current?profile={PICO_PROFILE}&fmt=gray4&orient=landscape").status_code == 400
+    assert client.get(f"/api/frame/current?profile={DEFAULT_PROFILE}&fmt=gray16&orient=landscape").status_code == 400
+    assert client.get(f"/api/shelf/crate/0/frame?profile={PICO_PROFILE}&fmt=gray4&orient=portrait").status_code == 400
+    assert client.get("/api/preview.png?profile=unknown-v1&orient=portrait").status_code == 400

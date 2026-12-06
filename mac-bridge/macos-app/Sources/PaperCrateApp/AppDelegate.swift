@@ -69,7 +69,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = makeMenuBarTemplateIcon()
+            button.image = AppIconHelper.menuBarIcon()
+            button.imageScaling = .scaleProportionallyDown
             button.toolTip = "PaperCrate"
             button.target = self
             button.action = #selector(statusItemClicked(_:))
@@ -218,32 +219,5 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusIcon(state: ServiceLifecycleState) {
         guard let button = statusItem.button else { return }
         button.alphaValue = (state == .stopped || state == .error) ? 0.55 : 1.0
-    }
-
-    private func makeMenuBarTemplateIcon() -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let img = NSImage(size: size, flipped: false) { _ in
-            NSColor.labelColor.setStroke()
-            NSColor.labelColor.setFill()
-
-            let crate = NSBezierPath(roundedRect: NSRect(x: 2.2, y: 2.2, width: 13.6, height: 11.2), xRadius: 2.0, yRadius: 2.0)
-            crate.lineWidth = 1.5
-            crate.stroke()
-
-            let sleeve = NSBezierPath()
-            sleeve.move(to: NSPoint(x: 4.5, y: 13.4))
-            sleeve.line(to: NSPoint(x: 6.2, y: 15.8))
-            sleeve.line(to: NSPoint(x: 13.5, y: 15.8))
-            sleeve.line(to: NSPoint(x: 13.5, y: 13.4))
-            sleeve.lineWidth = 1.4
-            sleeve.stroke()
-
-            let disc = NSBezierPath(ovalIn: NSRect(x: 6.5, y: 5.3, width: 5.0, height: 5.0))
-            disc.lineWidth = 1.3
-            disc.stroke()
-            return true
-        }
-        img.isTemplate = true
-        return img
     }
 }
