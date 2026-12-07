@@ -1,3 +1,5 @@
+import io
+
 import pytest
 from PIL import Image
 
@@ -15,6 +17,7 @@ from papercrate.epd_renderer import (
     PICO_WIRE_H,
     PICO_WIRE_W,
     RenderModel,
+    _JEWELCASE_LAYOUT,
     clear_render_cache,
     orient_to_bsp,
     orient_to_wire,
@@ -233,3 +236,80 @@ def test_profile_and_format_validation():
         validate_profile_format(PICO_PROFILE, "gray4")
     with pytest.raises(ValueError):
         validate_profile_format(DEFAULT_PROFILE, "gray16")
+
+
+def _solid_cover_png(gray_value: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("L", (64, 64), gray_value).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "fmt", "expected_len"),
+    [
+        (DEFAULT_PROFILE, "gray4", GRAY4_BYTES),
+        (DEFAULT_PROFILE, "mono", MONO_BYTES),
+        (PICO_PROFILE, "gray16", PICO_GRAY16_BYTES),
+        (PICO_PROFILE, "mono", PICO_MONO_BYTES),
+    ],
+)
+@pytest.mark.parametrize("orient", ["landscape", "portrait"])
+def test_jewelcase_cover_both_devices_and_black_white_borders(
+    profile_id: str,
+    fmt: str,
+    expected_len: int,
+    orient: str,
+):
+    black_cover = _solid_cover_png(0)
+    white_cover = _solid_cover_png(255)
+    spec = _JEWELCASE_LAYOUT[(profile_id, orient)]
+    case_w = spec.tray_w + spec.art_sz + spec.pad_r
+    case_h = spec.art_sz + spec.pad_tb * 2
+    art_x = spec.cx + spec.tray_w
+    art_y = spec.cy + spec.pad_tb
+
+    m_black = RenderModel(album_name="Black", track_title="Night", artist="A", cover_bytes=black_cover)
+    m_white = RenderModel(album_name="White", track_title="Day", artist="B", cover_bytes=white_cover)
+
+    img_black = render_card_image(m_black, orient=orient, fmt=fmt, profile=profile_id)
+    img_white = render_card_image(m_white, orient=orient, fmt=fmt, profile=profile_id)
+
+    if fmt == "gray16":
+        allowed = {i * 17 for i in range(16)}
+    elif fmt == "gray4":
+        allowed = {0, 85, 170, 255}
+    else:
+        allowed = {0, 255}
+    assert set(img_black.tobytes()).issubset(allowed)
+    assert set(img_white.tobytes()).issubset(allowed)
+
+    # Pure-white outer stage corner stays clean white
+    assert img_black.getpixel((1, 1)) == 255
+    assert img_white.getpixel((1, 1)) == 255
+
+    # Left CD ribbed spine tray contains molded horizontal rib transitions (dark and light pixels)
+    rib_x = spec.cx + spec.tray_w // 2
+    tray_col = [img_black.getpixel((rib_x, y)) for y in range(spec.cy + 12, spec.cy + case_h - 12)]
+    assert min(tray_col) < max(tray_col)
+
+    # Extruded bottom and right acrylic thickness walls contain multi-tone refraction bands
+    bot_wall = [img_black.getpixel((spec.cx + 40, y)) for y in range(spec.cy + case_h, spec.cy + case_h + spec.ext_b)]
+    right_wall = [img_black.getpixel((x, spec.cy + 40)) for x in range(spec.cx + case_w, spec.cx + case_w + spec.ext_r)]
+    assert min(bot_wall) <= 85 and max(bot_wall) >= 238
+    assert min(right_wall) <= 85 and max(right_wall) >= 238
+
+    # White cover keeps crisp inner keyline inside the recessed acrylic lid
+    expected_keyline = 153 if fmt == "gray16" else (170 if fmt == "gray4" else 0)
+    assert img_white.getpixel((art_x, art_y + 30)) == expected_keyline
+    assert img_white.getpixel((art_x + spec.art_sz - 1, art_y + 30)) == expected_keyline
+
+    # Deep drop shadow region below/right of the extruded case reaches dark values
+    shadow_band = img_black.crop(
+        (spec.cx + 30, spec.cy + case_h + spec.ext_b + 1, spec.cx + case_w + spec.ext_r + 8, spec.cy + case_h + spec.ext_b + 10)
+    )
+    shadow_threshold = 85 if fmt != "mono" else 0
+    assert any(px <= shadow_threshold for px in shadow_band.tobytes())
+
+    # Wire payload sizes remain unchanged
+    assert len(render_bsp_payload(m_black, orient=orient, fmt=fmt, profile=profile_id)) == expected_len
+    assert len(render_bsp_payload(m_white, orient=orient, fmt=fmt, profile=profile_id)) == expected_len

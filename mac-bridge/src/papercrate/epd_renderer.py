@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from .config import FONTS_DIR
 
@@ -399,7 +401,12 @@ class RenderModel:
     cover_bytes: bytes | None = None
 
 
-def _build_cover_tile(cover_bytes: bytes | None, size: int, fmt: str) -> Image.Image:
+def _build_cover_tile(
+    cover_bytes: bytes | None,
+    size: int,
+    fmt: str,
+    acrylic_sheen: bool = False,
+) -> Image.Image:
     if cover_bytes:
         try:
             src = Image.open(io.BytesIO(cover_bytes)).convert("L")
@@ -407,6 +414,8 @@ def _build_cover_tile(cover_bytes: bytes | None, size: int, fmt: str) -> Image.I
             sq = ImageOps.autocontrast(sq, cutoff=1)
             sq = ImageEnhance.Contrast(sq).enhance(1.22)
             sq = ImageEnhance.Sharpness(sq).enhance(1.35)
+            if acrylic_sheen and fmt != "mono":
+                sq = ImageChops.add(sq, _build_acrylic_sheen_mask(size))
             if fmt == "mono":
                 return sq.convert("1", dither=Image.Dither.FLOYDSTEINBERG).convert("L")
             if fmt == "gray16":
@@ -549,6 +558,307 @@ def _finalize_canvas(
     return canvas
 
 
+_BAYER4: tuple[tuple[int, ...], ...] = (
+    (0, 8, 2, 10),
+    (12, 4, 14, 6),
+    (3, 11, 1, 9),
+    (15, 7, 13, 5),
+)
+
+@dataclass(frozen=True)
+class _JewelCaseSpec:
+    stage_w: int
+    stage_h: int
+    cx: int
+    cy: int
+    tray_w: int
+    art_sz: int
+    pad_tb: int
+    pad_r: int
+    ext_r: int
+    ext_b: int
+    rib_step: int
+    hinge_h: int
+    tab_w: int
+    tab_h: int
+    cast_gray: tuple[int, int, int, float]
+    contact_gray: tuple[int, int, int, float]
+    cast_mono: tuple[int, int, int, float]
+
+
+_JEWELCASE_LAYOUT: dict[tuple[str, str], _JewelCaseSpec] = {
+    (DEFAULT_PROFILE, "portrait"): _JewelCaseSpec(
+        stage_w=480, stage_h=476, cx=44, cy=66, tray_w=35, art_sz=328,
+        pad_tb=4, pad_r=5, ext_r=9, ext_b=8, rib_step=4, hinge_h=15, tab_w=16, tab_h=3,
+        cast_gray=(12, 17, 10, 0.80), contact_gray=(4, 5, 3, 0.54), cast_mono=(10, 14, 6, 0.70),
+    ),
+    (DEFAULT_PROFILE, "landscape"): _JewelCaseSpec(
+        stage_w=436, stage_h=432, cx=20, cy=46, tray_w=32, art_sz=312,
+        pad_tb=4, pad_r=5, ext_r=9, ext_b=8, rib_step=4, hinge_h=15, tab_w=16, tab_h=3,
+        cast_gray=(12, 16, 9, 0.80), contact_gray=(4, 5, 3, 0.54), cast_mono=(10, 13, 6, 0.70),
+    ),
+    (PICO_PROFILE, "portrait"): _JewelCaseSpec(
+        stage_w=684, stage_h=682, cx=62, cy=96, tray_w=50, art_sz=468,
+        pad_tb=6, pad_r=7, ext_r=13, ext_b=11, rib_step=6, hinge_h=22, tab_w=24, tab_h=5,
+        cast_gray=(18, 25, 15, 0.78), contact_gray=(5, 7, 4, 0.52), cast_mono=(15, 20, 9, 0.70),
+    ),
+    (PICO_PROFILE, "landscape"): _JewelCaseSpec(
+        stage_w=618, stage_h=620, cx=28, cy=66, tray_w=46, art_sz=446,
+        pad_tb=6, pad_r=7, ext_r=12, ext_b=10, rib_step=6, hinge_h=22, tab_w=24, tab_h=5,
+        cast_gray=(17, 23, 14, 0.78), contact_gray=(5, 7, 4, 0.52), cast_mono=(14, 19, 8, 0.70),
+    ),
+}
+
+
+def _bayer4_quantize_stage(stage_l: Image.Image, fmt: str) -> Image.Image:
+    """Ordered 4x4 Bayer quantization that keeps exact palette levels un-dithered."""
+    w, h = stage_l.size
+    src = stage_l.tobytes()
+    out = bytearray(w * h)
+    thresholds = [[((val + 0.5) / 16.0) - 0.5 for val in row] for row in _BAYER4]
+
+    if fmt in ("gray4", "gray16"):
+        step = 85.0 if fmt == "gray4" else 17.0
+        max_lvl = 3 if fmt == "gray4" else 15
+        step_int = int(step)
+        for y in range(h):
+            row_t = thresholds[y & 3]
+            row_off = y * w
+            for x in range(w):
+                v = src[row_off + x]
+                q = int((v + row_t[x & 3] * step) / step + 0.5)
+                if q < 0:
+                    q = 0
+                elif q > max_lvl:
+                    q = max_lvl
+                out[row_off + x] = q * step_int
+    else:
+        for y in range(h):
+            row_t = thresholds[y & 3]
+            row_off = y * w
+            for x in range(w):
+                v = src[row_off + x]
+                out[row_off + x] = 255 if (v + row_t[x & 3] * 255.0) >= 127.5 else 0
+
+    return Image.frombytes("L", (w, h), bytes(out))
+
+
+@lru_cache(maxsize=8)
+def _build_acrylic_sheen_mask(art_sz: int) -> Image.Image:
+    """Precompute diagonal glossy acrylic reflection band over the jewel case booklet."""
+    buf = bytearray(art_sz * art_sz)
+    for y in range(art_sz):
+        row = y * art_sz
+        for x in range(art_sz):
+            d1 = (x * 0.68 + y * 0.73) / art_sz
+            if 0.16 < d1 < 0.34:
+                buf[row + x] = int(round(34.0 * math.sin(((d1 - 0.16) / 0.18) * math.pi)))
+            elif 0.38 < d1 < 0.43:
+                buf[row + x] = int(round(18.0 * math.sin(((d1 - 0.38) / 0.05) * math.pi)))
+    return Image.frombytes("L", (art_sz, art_sz), bytes(buf))
+
+
+def _build_jewelcase_cover_tile(cover_bytes: bytes | None, art_sz: int, fmt: str) -> Image.Image:
+    return _build_cover_tile(cover_bytes, art_sz, fmt, acrylic_sheen=(fmt != "mono"))
+
+
+@lru_cache(maxsize=16)
+def _build_jewelcase_stage(profile_id: str, orient: str, fmt: str) -> Image.Image:
+    """Build and cache the 3D CD transparent acrylic jewel case stage and cast shadow."""
+    spec = _JEWELCASE_LAYOUT[(profile_id, orient)]
+    sw, sh = spec.stage_w, spec.stage_h
+    cx, cy = spec.cx, spec.cy
+    case_w = spec.tray_w + spec.art_sz + spec.pad_r
+    case_h = spec.art_sz + spec.pad_tb * 2
+
+    def _blur_case_mask(dx: int, dy: int, radius: int) -> bytes:
+        m = Image.new("L", (sw, sh), 0)
+        ImageDraw.Draw(m).polygon(
+            [
+                (cx + dx, cy + dy),
+                (cx + case_w - 1 + dx, cy + dy),
+                (cx + case_w - 1 + spec.ext_r + dx, cy + spec.ext_r // 2 + dy),
+                (cx + case_w - 1 + spec.ext_r + dx, cy + case_h - 1 + spec.ext_b + dy),
+                (cx + spec.ext_b // 2 + dx, cy + case_h - 1 + spec.ext_b + dy),
+                (cx + dx, cy + case_h - 1 + dy),
+            ],
+            fill=255,
+        )
+        return m.filter(ImageFilter.GaussianBlur(radius=radius)).tobytes()
+
+    if fmt in ("gray4", "gray16"):
+        c_dx, c_dy, c_blur, c_peak = spec.cast_gray
+        k_dx, k_dy, k_blur, k_peak = spec.contact_gray
+        cast_raw = _blur_case_mask(c_dx, c_dy, c_blur)
+        contact_raw = _blur_case_mask(k_dx, k_dy, k_blur)
+        shaded = bytes(
+            int(round(255.0 * (1.0 - min(0.88, 1.0 - (1.0 - (c / 255.0) * c_peak) * (1.0 - (k / 255.0) * k_peak)))))
+            for c, k in zip(cast_raw, contact_raw)
+        )
+    else:
+        m_dx, m_dy, m_blur, m_peak = spec.cast_mono
+        cast_raw = _blur_case_mask(m_dx, m_dy, m_blur)
+        shaded = bytes(
+            int(round(255.0 * (1.0 - (a if a >= 0.08 else 0.0))))
+            for a in ((c / 255.0) * m_peak for c in cast_raw)
+        )
+
+    stage = _bayer4_quantize_stage(Image.frombytes("L", (sw, sh), shaded), fmt)
+    draw = ImageDraw.Draw(stage)
+
+    is_g16 = fmt == "gray16"
+    is_g4 = fmt == "gray4"
+    shell_fill = 238 if is_g16 else 255
+    tray_fill = 187 if is_g16 else (170 if is_g4 else 255)
+    rib_dark = 85 if (is_g16 or is_g4) else 0
+    rib_light = 238 if is_g16 else 255
+    rail_dark = 102 if is_g16 else (85 if is_g4 else 0)
+    hinge_fill = 136 if is_g16 else (170 if is_g4 else 0)
+    wall_outer = 68 if is_g16 else (85 if is_g4 else 0)
+    wall_bright = 238 if is_g16 else 255
+    wall_core = 51 if is_g16 else 0
+    wall_mid = 153 if is_g16 else 170
+    frame_outer = 85 if (is_g16 or is_g4) else 0
+    recess_col = 119 if is_g16 else (85 if is_g4 else 0)
+
+    # 1. Clear acrylic front body shell
+    draw.rectangle([cx, cy, cx + case_w - 1, cy + case_h - 1], fill=shell_fill)
+
+    # 2. Left translucent ribbed CD spine tray
+    tray_x0 = cx + 2
+    tray_x1 = cx + spec.tray_w - 3
+    tray_y0 = cy + 3
+    tray_y1 = cy + case_h - 4
+    draw.rectangle([tray_x0, tray_y0, tray_x1, tray_y1], fill=tray_fill)
+
+    rib_inset = 6 if is_g16 else 4
+    rib_x0 = tray_x0 + rib_inset
+    rib_x1 = tray_x1 - rib_inset
+    for ry in range(tray_y0 + 6, tray_y1 - 6, spec.rib_step):
+        draw.line([(rib_x0, ry), (rib_x1, ry)], fill=rib_dark, width=1)
+        if ry + 1 < tray_y1 - 6:
+            draw.line([(rib_x0, ry + 1), (rib_x1, ry + 1)], fill=rib_light, width=1)
+        if spec.rib_step >= 6 and ry + 2 < tray_y1 - 6:
+            draw.line([(rib_x0, ry + 2), (rib_x1, ry + 2)], fill=153 if is_g16 else 255, width=1)
+
+    draw.line([(cx + 1, cy + 1), (cx + 1, cy + case_h - 2)], fill=255, width=1)
+    draw.line([(tray_x0, tray_y0), (tray_x0, tray_y1)], fill=rail_dark, width=1)
+    draw.line([(tray_x1 + 1, cy + 1), (tray_x1 + 1, cy + case_h - 2)], fill=recess_col, width=1)
+    draw.line([(tray_x1 + 2, cy + 1), (tray_x1 + 2, cy + case_h - 2)], fill=255, width=1)
+    for hy in (cy + int(case_h * 0.14), cy + int(case_h * 0.80)):
+        draw.rectangle([tray_x1 - 2, hy, tray_x1 + 3, hy + spec.hinge_h], fill=hinge_fill, outline=255)
+
+    # 3. 3D mitered extruded bottom & right translucent acrylic thickness walls
+    bx0, by0 = cx, cy + case_h
+    bx1 = cx + case_w - 1
+    bx2 = cx + case_w - 1 + spec.ext_r
+    bx3 = cx + spec.ext_b // 2
+    for row in range(spec.ext_b):
+        t = row / max(1, spec.ext_b - 1)
+        x_l = int(round(bx0 + (bx3 - bx0) * t))
+        x_r = int(round(bx1 + (bx2 - bx1) * t))
+        y_r = by0 + row
+        if row in (0, spec.ext_b - 1):
+            col = wall_outer
+        elif row in (1, spec.ext_b - 2):
+            col = wall_bright
+        elif row == spec.ext_b // 2:
+            col = wall_core
+        else:
+            col = wall_mid
+        draw.line([(x_l, y_r), (x_r, y_r)], fill=col, width=1)
+
+    rx0, ry0 = cx + case_w, cy
+    ry1 = cy + spec.ext_r // 2
+    ry2 = cy + case_h + spec.ext_b - 1
+    ry3 = cy + case_h
+    for col_i in range(spec.ext_r):
+        t = col_i / max(1, spec.ext_r - 1)
+        y_top = int(round(ry0 + (ry1 - ry0) * t))
+        y_bot = int(round(ry3 + (ry2 - ry3) * t))
+        x_c = rx0 + col_i
+        if col_i in (0, spec.ext_r - 1):
+            col = wall_outer
+        elif col_i in (1, spec.ext_r - 2):
+            col = wall_bright
+        elif col_i == spec.ext_r // 2:
+            col = wall_core
+        else:
+            col = wall_mid
+        draw.line([(x_c, y_top), (x_c, y_bot)], fill=col, width=1)
+
+    # 4. Crisp outer acrylic edge & inner recessed booklet frame
+    draw.line([(cx, cy), (cx + case_w - 1, cy)], fill=frame_outer, width=1)
+    draw.line([(cx, cy), (cx, cy + case_h - 1)], fill=frame_outer, width=1)
+    art_x = cx + spec.tray_w
+    art_y = cy + spec.pad_tb
+    draw.rectangle([art_x - 1, art_y - 1, art_x + spec.art_sz, art_y + spec.art_sz], outline=recess_col, width=1)
+    return stage
+
+
+def _cover_needs_inner_keyline(cover_bytes: bytes | None, size: int, fmt: str) -> bool:
+    """Detect light/white-bordered covers that need a 1px inner keyline inside the acrylic lid."""
+    if not cover_bytes:
+        return fmt == "mono"
+    try:
+        src = Image.open(io.BytesIO(cover_bytes)).convert("L")
+        sq = ImageOps.fit(src, (size, size), method=Image.Resampling.LANCZOS)
+        sq = ImageOps.autocontrast(sq, cutoff=1)
+        sq = ImageEnhance.Contrast(sq).enhance(1.22)
+    except Exception:
+        return fmt == "mono"
+
+    px = sq.load()
+    ring_t = min(3, size)
+    light = 0
+    total = 0
+    for y in range(size):
+        in_y_edge = y < ring_t or y >= size - ring_t
+        for x in range(size):
+            if in_y_edge or x < ring_t or x >= size - ring_t:
+                total += 1
+                if px[x, y] >= 195:
+                    light += 1
+    return total > 0 and (light / total) >= 0.22
+
+
+def _paste_jewelcase_cover(
+    canvas: Image.Image,
+    model: RenderModel,
+    profile_id: str,
+    orient: str,
+    fmt: str,
+) -> None:
+    """Composite the 3D CD acrylic jewel case stage, glossy booklet cover, and retaining tabs."""
+    spec = _JEWELCASE_LAYOUT[(profile_id, orient)]
+    stage = _build_jewelcase_stage(profile_id, orient, fmt)
+    canvas.paste(stage, (0, 0))
+
+    art_x = spec.cx + spec.tray_w
+    art_y = spec.cy + spec.pad_tb
+    cover = _build_jewelcase_cover_tile(model.cover_bytes, spec.art_sz, fmt)
+    canvas.paste(cover, (art_x, art_y))
+
+    draw = ImageDraw.Draw(canvas)
+    tab_fill = 204 if fmt == "gray16" else (170 if fmt == "gray4" else 255)
+    tab_outline = 102 if fmt == "gray16" else (85 if fmt == "gray4" else 0)
+    for tx_tab in (art_x + int(spec.art_sz * 0.25), art_x + int(spec.art_sz * 0.72)):
+        draw.rectangle(
+            [tx_tab, art_y, tx_tab + spec.tab_w, art_y + spec.tab_h],
+            fill=tab_fill,
+            outline=tab_outline,
+        )
+        draw.rectangle(
+            [tx_tab, art_y + spec.art_sz - 1 - spec.tab_h, tx_tab + spec.tab_w, art_y + spec.art_sz - 1],
+            fill=tab_fill,
+            outline=tab_outline,
+        )
+
+    if _cover_needs_inner_keyline(model.cover_bytes, spec.art_sz, fmt):
+        keyline_col = 153 if fmt == "gray16" else (170 if fmt == "gray4" else 0)
+        draw.rectangle([art_x, art_y, art_x + spec.art_sz - 1, art_y + spec.art_sz - 1], outline=keyline_col, width=1)
+
+
 def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
     w, h = (800, 480) if orient == "landscape" else (480, 800)
     light_gray = 170 if fmt == "gray4" else 0
@@ -570,8 +880,6 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
     inv_rects: list[tuple[int, int, int, int]] = []
 
     if orient == "landscape":
-        cover_sz = 400
-        cx, cy = 16, 16
         tx, tw = 456, 324
         rx = tx + tw  # 780
 
@@ -611,8 +919,6 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
             _draw_battery_icon(inv_draw, rx - pct_w - 8 - 24, 450, model.battery_pct, model.ext_power, fg=255, bg=0)
         inv_rects.append((0, 432, w, h))
     else:
-        cover_sz = 480
-        cx, cy = 0, 0
         tx, tw = 24, 432
         rx = tx + tw  # 456
 
@@ -655,20 +961,16 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
         inv_rects.append((0, 752, w, h))
 
     canvas = _finalize_canvas(ui_layer, inv_layer, inv_rects)
+    _paste_jewelcase_cover(canvas, model, DEFAULT_PROFILE, orient, fmt)
     draw = ImageDraw.Draw(canvas)
-    cover = _build_cover_tile(model.cover_bytes, cover_sz, fmt)
 
     if orient == "landscape":
         draw.line([(436, 16), (436, 415)], fill=light_gray, width=1)
         if model.track_count > 0:
             draw.line([(tx, 388), (rx - 1, 388)], fill=light_gray, width=1)
             _draw_track_ticks(draw, tx, 404, tw, model.track_index, model.track_count, light_gray)
-        canvas.paste(cover, (cx, cy))
-        draw.rectangle([cx, cy, cx + cover_sz - 1, cy + cover_sz - 1], outline=0, width=1)
     else:
         draw.line([(tx, 528), (rx - 1, 528)], fill=light_gray, width=1)
-        canvas.paste(cover, (cx, cy))
-        draw.rectangle([0, 480, w - 1, 481], fill=0)
 
     return _quantize_gray4_l(canvas) if fmt == "gray4" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
@@ -693,9 +995,7 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
     inv_rects: list[tuple[int, int, int, int]] = []
 
     if orient == "landscape":
-        # 1216 x 684 desktop player view: left 572x572 cover + right typography + 64px bottom bar
-        cover_sz = 572
-        cx, cy = 24, 24
+        # 1216 x 684 desktop player view: left floating cover stage + right typography + 64px bottom bar
         tx, tw = 648, 536
         rx = tx + tw  # 1184
         bar_top = 620
@@ -746,9 +1046,7 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
             )
         inv_rects.append((0, bar_top, w, h))
     else:
-        # 684 x 1216 portrait record sleeve view: top 684x684 cover + metadata + 64px bottom bar
-        cover_sz = 684
-        cx, cy = 0, 0
+        # 684 x 1216 portrait record sleeve view: top floating cover stage + metadata + 64px bottom bar
         tx, tw = 34, 616
         rx = tx + tw  # 650
         bar_top = 1152
@@ -801,20 +1099,16 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
         inv_rects.append((0, bar_top, w, h))
 
     canvas = _finalize_canvas(ui_layer, inv_layer, inv_rects)
+    _paste_jewelcase_cover(canvas, model, PICO_PROFILE, orient, fmt)
     draw = ImageDraw.Draw(canvas)
-    cover = _build_cover_tile(model.cover_bytes, cover_sz, fmt)
 
     if orient == "landscape":
         draw.line([(620, 24), (620, 596)], fill=light_gray, width=2)
         if model.track_count > 0:
             draw.line([(tx, 558), (rx - 1, 558)], fill=light_gray, width=2)
             _draw_track_ticks(draw, tx, 580, tw, model.track_index, model.track_count, light_gray, thick=6)
-        canvas.paste(cover, (cx, cy))
-        draw.rectangle([cx, cy, cx + cover_sz - 1, cy + cover_sz - 1], outline=0, width=2)
     else:
         draw.line([(tx, 756), (rx - 1, 756)], fill=light_gray, width=2)
-        canvas.paste(cover, (cx, cy))
-        draw.rectangle([0, cover_sz, w - 1, cover_sz + 2], fill=0)
 
     return _quantize_gray16_l(canvas) if fmt == "gray16" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
