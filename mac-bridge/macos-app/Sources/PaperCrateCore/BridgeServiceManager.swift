@@ -41,12 +41,12 @@ public final class BridgeServiceManager: @unchecked Sendable {
         settings: AppSettings,
         paths: AppPaths = .standard(),
         logger: AppLogger,
-        keychain: SecretBackingStore = KeychainStore()
+        keychain: SecretBackingStore? = nil
     ) {
         self.settings = settings
         self.paths = paths
         self.logger = logger
-        self.keychain = keychain
+        self.keychain = keychain ?? KeychainStore.defaultStore(paths: paths)
         self.adminToken = Self.generateAdminToken()
         self.apiClient = BridgeAPIClient(port: settings.bridgePort, adminToken: adminToken)
     }
@@ -199,6 +199,8 @@ public final class BridgeServiceManager: @unchecked Sendable {
         runtime = discovered
 
         // Step 2: Migrate legacy cookie once (non-destructive) & reap stale PaperCrate orphan PIDs
+        let isFileStore = keychain is FileSecretStore
+        logger.info("Using credential store: \(isFileStore ? "FileSecretStore" : "KeychainStore")")
         let legacyCookie = discovered.pythonSrcDir
             .deletingLastPathComponent()
             .appendingPathComponent(".local/cookie.local.json")
@@ -207,7 +209,7 @@ public final class BridgeServiceManager: @unchecked Sendable {
         _ = KeychainStore.migrateLegacyCookieIfNeeded(
             store: keychain,
             legacyFiles: [legacyCookie, repoLegacyCookie],
-            markerFile: paths.migrationMarkerFile
+            markerFile: isFileStore ? paths.fileMigrationMarkerFile : paths.migrationMarkerFile
         )
         reapOwnedOrphans()
 

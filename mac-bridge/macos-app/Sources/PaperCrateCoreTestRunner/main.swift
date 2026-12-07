@@ -158,11 +158,28 @@ func runAllTests() throws {
     try DiagnosticsExporter.exportDiagnostics(to: zipURL, paths: diagPaths, settings: settings, snapshot: nil)
     check(FileManager.default.fileExists(atPath: zipURL.path), "diag zip created")
     print("[PASS] testDiagnosticsExporterRedactsLogs")
+
+    // 9. FileSecretStore atomic 0600 store & ad-hoc defaultStore selection
+    let fsHome = dir.appendingPathComponent("fshome", isDirectory: true)
+    let fsPaths = AppPaths.standard(homeDir: fsHome)
+    let fileStore = FileSecretStore(fileURL: fsPaths.localCookieFile)
+    check(fileStore.load() == nil, "empty initial file store")
+    check(fileStore.save("MUSIC_U=file_secret_123"), "file store save")
+    check(fileStore.load() == "MUSIC_U=file_secret_123", "file store load")
+    let attrs = try FileManager.default.attributesOfItem(atPath: fsPaths.localCookieFile.path)
+    let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+    check((perms & 0o777) == 0o600, "file store 0600 permissions")
+    check(fileStore.save("MUSIC_U=updated_456"), "file store update")
+    check(fileStore.load() == "MUSIC_U=updated_456", "file store reload")
+    check(KeychainStore.defaultStore(paths: fsPaths, env: [:]) is FileSecretStore, "adhoc uses FileSecretStore")
+    check(KeychainStore.defaultStore(paths: fsPaths, env: ["PAPERCRATE_CREDENTIAL_BACKEND": "keychain"]) is KeychainStore, "override keychain")
+    check(fileStore.delete() && fileStore.load() == nil, "file store delete")
+    print("[PASS] testFileSecretStoreAndDefaultSelection")
 }
 
 do {
     try runAllTests()
-    print("All 8 PaperCrateCore Swift tests PASSED.")
+    print("All 9 PaperCrateCore Swift tests PASSED.")
 } catch {
     fputs("[FAIL] Unexpected error: \(error)\n", stderr)
     exit(1)

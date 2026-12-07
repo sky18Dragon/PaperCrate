@@ -26,6 +26,8 @@ public struct AppPaths: Sendable {
     public let instanceLockFile: URL
     public let credSocketFile: URL
     public let migrationMarkerFile: URL
+    public let localCookieFile: URL
+    public let fileMigrationMarkerFile: URL
     public let appLogFile: URL
     public let bridgeLogFile: URL
     public let ncmLogFile: URL
@@ -43,6 +45,8 @@ public struct AppPaths: Sendable {
             instanceLockFile: appSupport.appendingPathComponent("papercrate.lock"),
             credSocketFile: appSupport.appendingPathComponent("cred.sock"),
             migrationMarkerFile: appSupport.appendingPathComponent(".migrated_v1"),
+            localCookieFile: appSupport.appendingPathComponent("cookie.local.json"),
+            fileMigrationMarkerFile: appSupport.appendingPathComponent(".migrated_file_v1"),
             appLogFile: logs.appendingPathComponent("app.log"),
             bridgeLogFile: logs.appendingPathComponent("bridge.log"),
             ncmLogFile: logs.appendingPathComponent("ncm-api.log")

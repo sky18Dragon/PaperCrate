@@ -146,6 +146,29 @@ final class PaperCrateCoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: zipURL.path))
     }
 
+    func testFileSecretStoreRoundTripAndPermissions() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pc-fstore-\(UUID().uuidString)", isDirectory: true)
+        let paths = AppPaths.standard(homeDir: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FileSecretStore(fileURL: paths.localCookieFile)
+        XCTAssertNil(store.load())
+        XCTAssertTrue(store.save("MUSIC_U=file_secret_123"))
+        XCTAssertEqual(store.load(), "MUSIC_U=file_secret_123")
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: paths.localCookieFile.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(perms & 0o777, 0o600)
+
+        XCTAssertTrue(store.save("MUSIC_U=updated_456"))
+        XCTAssertEqual(store.load(), "MUSIC_U=updated_456")
+        XCTAssertTrue(store.delete())
+        XCTAssertNil(store.load())
+
+        let autoStore = KeychainStore.defaultStore(paths: paths, env: [:])
+        XCTAssertTrue(autoStore is FileSecretStore)
+    }
+
     private func sendSocketCommand(sockURL: URL, payload: [String: Any]) throws -> [String: Any] {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
