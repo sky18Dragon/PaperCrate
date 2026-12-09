@@ -20,7 +20,7 @@ void pico_canvas_render_sleep(bool landscape);
 void pico_canvas_render_offline_overlay(bool landscape, const char *ip_str, const char *host, uint16_t port);
 
 esp_err_t pico_canvas_present_gray16(bool full_gc16);
-esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool full_gc16);
+esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool landscape, bool full_gc16);
 esp_err_t pico_canvas_blit_raw_mono(const uint8_t *mono_103968, bool full_refresh);
 
 /* Power off HV EPD rails if idle beyond 8 seconds since last refresh. */

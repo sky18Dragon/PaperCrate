@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "epd_waveform.h"
@@ -63,8 +64,26 @@ extern const EpdWaveform E0470_GRAY8_WAVEFORM;
 #define E0470_TRIM_SAT_CUT 5
 #define E0470_TRIM_WHITE_SAT_CUT 0
 #define E0470_TRIM_HOLD 3
-#define E0470_GC16_FRAMES 36
-#define E0470_GL16_FRAMES 37
+#define E0470_GC16_FRAMES 48
+#define E0470_GL16_FRAMES 48
+
+#define E0470_EPDW_MAX_DU_PHASES   80
+#define E0470_EPDW_MAX_GRAY_PHASES 180
+#define E0470_EPDW_MAX_TEMPS       16
+#define E0470_PANEL_TEMP_OFFSET_C  4
+#define E0470_PANEL_TEMP_MAX_C     26
+#define E0470_DEFAULT_TEMP_C       25
+
+typedef struct {
+    int zone_index;
+    int temp_min_c;
+    int temp_max_c;
+    int du_phases;
+    int gc16_phases;
+    int gl16_phases;
+    int gl16_white_tick_phase;
+    bool using_epdw;
+} e0470_temp_zone_info_t;
 
 /// 帧周期取算法文档第 8 节的设计点 ν≈90Hz。
 /// / Frame period is the §8 design point ν≈90 Hz.
@@ -95,6 +114,13 @@ int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int f
 /// 生成 E0470_WAVEFORM 与 E0470_FOLLOW_WAVEFORM 的表。必须在第一次刷新之前调用一次。
 /// / Build E0470_WAVEFORM and E0470_FOLLOW_WAVEFORM. Call once before the first refresh.
 void e0470_waveform_init(void);
+
+int e0470_temp_range_index(int temp_c, const int16_t *bounds, int count);
+int e0470_temp_range_hysteresis(int temp_c, int prev_idx, const int16_t *bounds, int count);
+int e0470_compensate_panel_temp(int raw_sensor_temp_c);
+bool e0470_waveform_epdw_valid(void);
+bool e0470_waveform_select_temp(int panel_temp_c, e0470_temp_zone_info_t *out_info);
+void e0470_waveform_get_zone_info(e0470_temp_zone_info_t *out_info);
 
 #ifdef __cplusplus
 }

@@ -65,6 +65,13 @@ esp_err_t bsp_epd_update(const uint8_t *frame, const uint8_t *prev, bool full);
  * the in-progress refresh state. */
 esp_err_t bsp_epd_update_gray4(const uint8_t *frame);
 
+/* Put SSD1677 into Deep Sleep Mode 1 (0x10 0x01) and pull BSP_PIN_EPD_EN low.
+ * Safe no-op if not initialized or already sleeping. The next update wakes
+ * the panel power rail automatically and restores controller state. */
+esp_err_t bsp_epd_sleep(void);
+
+bool bsp_epd_is_sleeping(void);
+
 #ifdef __cplusplus
 }
 #endif

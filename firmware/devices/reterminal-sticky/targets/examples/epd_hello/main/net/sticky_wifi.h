@@ -29,6 +29,7 @@ esp_err_t sticky_wifi_clear_config(void);
 
 esp_err_t sticky_wifi_connect(const sticky_wifi_cfg_t *cfg, bool ext_power);
 void sticky_wifi_set_power_save(bool ext_power);
+void sticky_wifi_stop(void);
 bool sticky_wifi_is_connected(void);
 void sticky_wifi_get_ip(char *buf, size_t len);
 

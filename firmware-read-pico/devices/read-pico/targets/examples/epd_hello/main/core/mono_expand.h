@@ -20,6 +20,9 @@ void pico_gray16_rotate_180(uint8_t *buf, size_t len);
 /** Rotate a 1bpp MSB-first native Read Pico buffer 180 degrees in-place. */
 void pico_mono_rotate_180(uint8_t *buf, size_t len);
 
+/** Quantize an 8-bit grayscale pixel to 4-bit (0..15) using Lumi's rounding and deep-black crush. */
+uint8_t pico_gray8_to_gray4(uint8_t gray8);
+
 #ifdef __cplusplus
 }
 #endif

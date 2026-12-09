@@ -16,6 +16,10 @@ public enum AppLanguage: String, CaseIterable, Codable, Sendable {
             return preferred.hasPrefix("zh") ? "zh-Hans" : "en"
         }
     }
+
+    public var bridgeCode: String {
+        resolvedCode == "zh-Hans" ? "zh" : "en"
+    }
 }
 
 public struct AppPaths: Sendable {

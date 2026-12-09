@@ -165,6 +165,11 @@ posture_event_t posture_fsm_update_accel_only(posture_fsm_t *fsm, uint32_t dt_ms
     }
 
     bool cand_flip = (cand == POSTURE_LANDSCAPE) ? landscape_needs_flip180(fsm->lp_y) : false;
+    if (cand == fsm->stable &&
+        (cand != POSTURE_LANDSCAPE || cand_flip == fsm->landscape_flip_180)) {
+        reset_dwell(fsm);
+        return POSTURE_EVT_NONE;
+    }
 
     if (cand != fsm->last_cand || (cand == POSTURE_LANDSCAPE && cand_flip != fsm->last_cand_flip_180)) {
         fsm->last_cand = cand;
@@ -174,11 +179,7 @@ posture_event_t posture_fsm_update_accel_only(posture_fsm_t *fsm, uint32_t dt_ms
         fsm->cand_ms += dt_ms;
     }
 
-    bool changed = (cand != fsm->stable) ||
-                   (cand == POSTURE_LANDSCAPE && cand_flip != fsm->landscape_flip_180);
-
-    if (changed &&
-        fsm->cand_ms >= POSTURE_STABLE_MS &&
+    if (fsm->cand_ms >= POSTURE_STABLE_MS &&
         fsm->posture_cooldown_ms == 0) {
         fsm->stable = cand;
         if (cand == POSTURE_LANDSCAPE) {

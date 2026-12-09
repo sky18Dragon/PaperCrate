@@ -42,6 +42,7 @@
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -62,6 +63,11 @@ static bool s_ready;
 static atomic_flag s_busy = ATOMIC_FLAG_INIT;
 static bool s_full_needed = true;
 static bool s_partial_prepared;
+static bool s_sleeping;
+#if CONFIG_PM_ENABLE
+static esp_pm_lock_handle_t s_pm_lock;
+static esp_pm_lock_handle_t s_cpu_lock;
+#endif
 
 static esp_err_t epd_write(bool data, const uint8_t *buf, size_t len)
 {
@@ -210,9 +216,46 @@ static esp_err_t epd_init(void)
         free(s_chunk);
         s_chunk = NULL;
     } else {
+        gpio_sleep_sel_dis(BSP_PIN_EPD_EN);
+#if CONFIG_PM_ENABLE
+        if (!s_pm_lock) {
+            esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "bsp_epd", &s_pm_lock);
+        }
+        if (!s_cpu_lock) {
+            esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "bsp_epd_cpu", &s_cpu_lock);
+        }
+#endif
+        s_sleeping = false;
         s_ready = true;
     }
     return err;
+}
+
+static void epd_pm_lock(bool acquire)
+{
+#if CONFIG_PM_ENABLE
+    if (acquire) {
+        if (s_cpu_lock) esp_pm_lock_acquire(s_cpu_lock);
+        if (s_pm_lock) esp_pm_lock_acquire(s_pm_lock);
+    } else {
+        if (s_pm_lock) esp_pm_lock_release(s_pm_lock);
+        if (s_cpu_lock) esp_pm_lock_release(s_cpu_lock);
+    }
+#else
+    (void)acquire;
+#endif
+}
+
+static esp_err_t epd_power_wake(void)
+{
+    esp_err_t err = gpio_set_level(BSP_PIN_EPD_EN, 1);
+    if (err != ESP_OK) return err;
+    if (s_sleeping) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        s_sleeping = false;
+        s_partial_prepared = false;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t ssd1677_set_window(void)
@@ -233,7 +276,8 @@ static esp_err_t epd_update(const uint8_t *frame, const uint8_t *prev, bool full
     if (!frame) return ESP_ERR_INVALID_ARG;
     if (!prev) { full = true; prev = frame; }
     full = full || s_full_needed;
-    esp_err_t err = gpio_set_level(BSP_PIN_EPD_EN, 1);
+    epd_pm_lock(true);
+    esp_err_t err = epd_power_wake();
     if (err == ESP_OK && (full || !s_partial_prepared)) {
         err = gpio_set_level(BSP_PIN_EPD_RST, 0);
         if (err == ESP_OK) {
@@ -272,6 +316,7 @@ static esp_err_t epd_update(const uint8_t *frame, const uint8_t *prev, bool full
     if (err == ESP_OK && !full) err = epd_frame(0x24, frame);
     s_full_needed = err != ESP_OK;
     s_partial_prepared = err == ESP_OK && !full;
+    epd_pm_lock(false);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "e-paper refresh failed: %s", esp_err_to_name(err));
         return err;
@@ -285,7 +330,8 @@ static esp_err_t epd_update_gray4(const uint8_t *frame)
 {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
     if (!frame) return ESP_ERR_INVALID_ARG;
-    esp_err_t err = gpio_set_level(BSP_PIN_EPD_EN, 1);
+    epd_pm_lock(true);
+    esp_err_t err = epd_power_wake();
     if (err == ESP_OK) err = gpio_set_level(BSP_PIN_EPD_RST, 0);
     if (err == ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -319,6 +365,7 @@ static esp_err_t epd_update_gray4(const uint8_t *frame)
     if (err == ESP_OK) err = epd_wait_idle();
     s_full_needed = true;
     s_partial_prepared = false;
+    epd_pm_lock(false);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "e-paper gray4 refresh failed: %s", esp_err_to_name(err));
         return err;
@@ -350,4 +397,30 @@ esp_err_t bsp_epd_update_gray4(const uint8_t *frame)
     esp_err_t ret = epd_update_gray4(frame);
     atomic_flag_clear(&s_busy);
     return ret;
+}
+
+esp_err_t bsp_epd_sleep(void)
+{
+    if (atomic_flag_test_and_set(&s_busy)) return ESP_ERR_INVALID_STATE;
+    esp_err_t ret = ESP_OK;
+    if (s_ready && !s_sleeping) {
+        epd_pm_lock(true);
+        const uint8_t sleep_mode = 0x01; /* Deep Sleep Mode 1 */
+        ret = epd_cmd(0x10, &sleep_mode, 1);
+        vTaskDelay(pdMS_TO_TICKS(2));
+        gpio_set_level(BSP_PIN_EPD_DC, 0);
+        gpio_set_level(BSP_PIN_EPD_RST, 0);
+        gpio_set_level(BSP_PIN_EPD_EN, 0);
+        s_sleeping = true;
+        s_partial_prepared = false;
+        epd_pm_lock(false);
+        ESP_LOGI(TAG, "e-paper entered deep sleep (EPD_EN=0)");
+    }
+    atomic_flag_clear(&s_busy);
+    return ret;
+}
+
+bool bsp_epd_is_sleeping(void)
+{
+    return s_sleeping;
 }

@@ -31,6 +31,23 @@ typedef struct {
 
 static pico_mono_cache_slot_t s_cache[PICO_MONO_CACHE_SLOTS];
 static uint32_t s_lru_seq;
+static int s_shelf_ver;
+static esp_http_client_handle_t s_client;
+static char s_client_host[64];
+static uint16_t s_client_port;
+static frame_hdr_check_t *s_active_hdr_ctx;
+
+void pico_bridge_client_deinit(void)
+{
+    s_active_hdr_ctx = NULL;
+    if (s_client) {
+        esp_http_client_close(s_client);
+        esp_http_client_cleanup(s_client);
+        s_client = NULL;
+    }
+    s_client_host[0] = '\0';
+    s_client_port = 0;
+}
 
 esp_err_t pico_bridge_cache_init(void)
 {
@@ -67,6 +84,11 @@ static void parse_state_json(const char *json, pico_bridge_state_t *out, bool ch
     mini_json_get_int(json, "album_index", &out->album_index);
     mini_json_get_int(json, "album_count", &out->album_count);
     mini_json_get_int(json, "frame_ver", &out->frame_ver);
+    mini_json_get_int(json, "shelf_ver", &out->shelf_ver);
+    if (out->shelf_ver != s_shelf_ver) {
+        pico_bridge_cache_clear();
+        s_shelf_ver = out->shelf_ver;
+    }
 
     if (check_profile) {
         out->compatible = mini_json_array_contains_string(json, "profiles", PICO_DISPLAY_PROFILE);
@@ -75,111 +97,187 @@ static void parse_state_json(const char *json, pico_bridge_state_t *out, bool ch
     }
 }
 
-static esp_err_t http_request_json(const pico_wifi_cfg_t *cfg, const char *path,
-                                     const char *post_body, char *resp_buf, size_t resp_cap)
-{
-    char url[192];
-    snprintf(url, sizeof(url), "http://%s:%u%s", cfg->host, cfg->port, path);
-
-    esp_http_client_config_t hcfg = {
-        .url = url,
-        .timeout_ms = 2500,
-        .method = post_body ? HTTP_METHOD_POST : HTTP_METHOD_GET,
-    };
-    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
-    if (!client) return ESP_ERR_NO_MEM;
-
-    if (post_body) {
-        esp_http_client_set_header(client, "Content-Type", "application/json");
-    }
-
-    int write_len = post_body ? (int)strlen(post_body) : 0;
-    esp_err_t err = esp_http_client_open(client, write_len);
-    if (err == ESP_OK && write_len > 0) {
-        int w = esp_http_client_write(client, post_body, write_len);
-        if (w < 0) err = ESP_FAIL;
-    }
-    if (err == ESP_OK) {
-        esp_http_client_fetch_headers(client);
-        int status = esp_http_client_get_status_code(client);
-        if (status != 200) {
-            err = ESP_ERR_HTTP_INVALID_TRANSPORT;
-        } else {
-            size_t total = 0;
-            while (total + 1 < resp_cap) {
-                int r = esp_http_client_read(client, resp_buf + total, (int)(resp_cap - 1 - total));
-                if (r <= 0) break;
-                total += (size_t)r;
-            }
-            resp_buf[total] = '\0';
-        }
-    }
-
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-    return err;
-}
-
 static esp_err_t frame_http_event_handler(esp_http_client_event_t *evt)
 {
-    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->user_data && evt->header_key && evt->header_value) {
-        frame_hdr_check_t *ctx = (frame_hdr_check_t *)evt->user_data;
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && s_active_hdr_ctx && evt->header_key && evt->header_value) {
         if (strcasecmp(evt->header_key, "X-Display-Profile") == 0) {
-            ctx->saw_profile_hdr = true;
-            ctx->profile_match = (strcmp(evt->header_value, PICO_DISPLAY_PROFILE) == 0);
+            s_active_hdr_ctx->saw_profile_hdr = true;
+            s_active_hdr_ctx->profile_match = (strcmp(evt->header_value, PICO_DISPLAY_PROFILE) == 0);
         }
     }
     return ESP_OK;
 }
 
+static esp_err_t ensure_http_client(const pico_wifi_cfg_t *cfg, const char *path,
+                                    const char *post_body, int timeout_ms,
+                                    frame_hdr_check_t *hdr_ctx)
+{
+    if (s_client && (strcmp(s_client_host, cfg->host) != 0 || s_client_port != cfg->port)) {
+        pico_bridge_client_deinit();
+    }
+
+    char url[256];
+    snprintf(url, sizeof(url), "http://%s:%u%s", cfg->host, cfg->port, path);
+    s_active_hdr_ctx = hdr_ctx;
+
+    if (!s_client) {
+        esp_http_client_config_t hcfg = {
+            .url = url,
+            .timeout_ms = timeout_ms,
+            .method = post_body ? HTTP_METHOD_POST : HTTP_METHOD_GET,
+            .keep_alive_enable = true,
+            .keep_alive_idle = 15,
+            .keep_alive_interval = 5,
+            .keep_alive_count = 3,
+            .event_handler = frame_http_event_handler,
+        };
+        s_client = esp_http_client_init(&hcfg);
+        if (!s_client) {
+            s_active_hdr_ctx = NULL;
+            return ESP_ERR_NO_MEM;
+        }
+        snprintf(s_client_host, sizeof(s_client_host), "%s", cfg->host);
+        s_client_port = cfg->port;
+    } else {
+        esp_http_client_set_url(s_client, url);
+        esp_http_client_set_method(s_client, post_body ? HTTP_METHOD_POST : HTTP_METHOD_GET);
+        esp_http_client_set_timeout_ms(s_client, timeout_ms);
+    }
+
+    if (post_body) {
+        esp_http_client_set_header(s_client, "Content-Type", "application/json");
+    } else {
+        esp_http_client_delete_header(s_client, "Content-Type");
+    }
+    return ESP_OK;
+}
+
+static void drain_remaining(esp_http_client_handle_t client)
+{
+    char scratch[128];
+    while (!esp_http_client_is_complete_data_received(client)) {
+        int r = esp_http_client_read(client, scratch, sizeof(scratch));
+        if (r <= 0) break;
+    }
+}
+
+static esp_err_t http_request_json(const pico_wifi_cfg_t *cfg, const char *path,
+                                     const char *post_body, char *resp_buf, size_t resp_cap)
+{
+    for (int attempt = 0; attempt < 2; attempt++) {
+        esp_err_t err = ensure_http_client(cfg, path, post_body, 2500, NULL);
+        if (err != ESP_OK) return err;
+
+        int write_len = post_body ? (int)strlen(post_body) : 0;
+        err = esp_http_client_open(s_client, write_len);
+        if (err == ESP_OK && write_len > 0) {
+            int w = esp_http_client_write(s_client, post_body, write_len);
+            if (w < 0) err = ESP_FAIL;
+        }
+        if (err == ESP_OK) {
+            int64_t clen = esp_http_client_fetch_headers(s_client);
+            if (clen < 0) {
+                err = ESP_FAIL;
+            }
+        }
+        if (err == ESP_OK) {
+            int status = esp_http_client_get_status_code(s_client);
+            if (status != 200) {
+                drain_remaining(s_client);
+                s_active_hdr_ctx = NULL;
+                return ESP_ERR_HTTP_INVALID_TRANSPORT;
+            }
+            size_t total = 0;
+            while (total + 1 < resp_cap) {
+                int r = esp_http_client_read(s_client, resp_buf + total, (int)(resp_cap - 1 - total));
+                if (r < 0) {
+                    err = ESP_FAIL;
+                    break;
+                }
+                if (r == 0) break;
+                total += (size_t)r;
+            }
+            if (err == ESP_OK) {
+                resp_buf[total] = '\0';
+                if (!esp_http_client_is_complete_data_received(s_client)) {
+                    drain_remaining(s_client);
+                    if (!esp_http_client_is_complete_data_received(s_client)) {
+                        pico_bridge_client_deinit();
+                    }
+                }
+                s_active_hdr_ctx = NULL;
+                return ESP_OK;
+            }
+        }
+
+        pico_bridge_client_deinit();
+    }
+    return ESP_FAIL;
+}
+
 static esp_err_t http_fetch_binary(const pico_wifi_cfg_t *cfg, const char *path,
                                      uint8_t *dst_buf, size_t expected_bytes)
 {
-    char url[256];
-    snprintf(url, sizeof(url), "http://%s:%u%s", cfg->host, cfg->port, path);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        frame_hdr_check_t hdr_ctx = {0};
+        esp_err_t err = ensure_http_client(cfg, path, NULL, 8000, &hdr_ctx);
+        if (err != ESP_OK) return err;
 
-    frame_hdr_check_t hdr_ctx = {0};
-    esp_http_client_config_t hcfg = {
-        .url = url,
-        .timeout_ms = 8000,
-        .method = HTTP_METHOD_GET,
-        .event_handler = frame_http_event_handler,
-        .user_data = &hdr_ctx,
-    };
-    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
-    if (!client) return ESP_ERR_NO_MEM;
+        err = esp_http_client_open(s_client, 0);
+        if (err == ESP_OK) {
+            int64_t clen = esp_http_client_fetch_headers(s_client);
+            if (clen < 0) {
+                err = ESP_FAIL;
+            } else {
+                int status = esp_http_client_get_status_code(s_client);
+                if (status != 200) {
+                    drain_remaining(s_client);
+                    s_active_hdr_ctx = NULL;
+                    return ESP_ERR_HTTP_INVALID_TRANSPORT;
+                }
+                if (hdr_ctx.saw_profile_hdr && !hdr_ctx.profile_match) {
+                    ESP_LOGW(TAG, "Profile header mismatch on %s", path);
+                    drain_remaining(s_client);
+                    s_active_hdr_ctx = NULL;
+                    return ESP_ERR_NOT_SUPPORTED;
+                }
+                if (clen > 0 && (size_t)clen != expected_bytes) {
+                    ESP_LOGW(TAG, "Content-Length mismatch %lld != %u on %s",
+                             (long long)clen, (unsigned)expected_bytes, path);
+                    drain_remaining(s_client);
+                    pico_bridge_client_deinit();
+                    return ESP_ERR_INVALID_SIZE;
+                }
 
-    esp_err_t err = esp_http_client_open(client, 0);
-    if (err == ESP_OK) {
-        int64_t clen = esp_http_client_fetch_headers(client);
-        int status = esp_http_client_get_status_code(client);
-        if (status != 200) {
-            err = ESP_ERR_HTTP_INVALID_TRANSPORT;
-        } else if (hdr_ctx.saw_profile_hdr && !hdr_ctx.profile_match) {
-            ESP_LOGW(TAG, "Profile header mismatch on %s", path);
-            err = ESP_ERR_NOT_SUPPORTED;
-        } else if (clen > 0 && (size_t)clen != expected_bytes) {
-            ESP_LOGW(TAG, "Content-Length mismatch %lld != %u on %s",
-                     (long long)clen, (unsigned)expected_bytes, path);
-            err = ESP_ERR_INVALID_SIZE;
-        } else {
-            size_t total = 0;
-            while (total < expected_bytes) {
-                int r = esp_http_client_read(client, (char *)(dst_buf + total), (int)(expected_bytes - total));
-                if (r <= 0) break;
-                total += (size_t)r;
-            }
-            if (total != expected_bytes) {
-                ESP_LOGW(TAG, "Short binary read %u/%u from %s",
-                         (unsigned)total, (unsigned)expected_bytes, path);
-                err = ESP_ERR_INVALID_SIZE;
+                size_t total = 0;
+                while (total < expected_bytes) {
+                    int r = esp_http_client_read(s_client, (char *)(dst_buf + total), (int)(expected_bytes - total));
+                    if (r < 0) {
+                        err = ESP_FAIL;
+                        break;
+                    }
+                    if (r == 0) break;
+                    total += (size_t)r;
+                }
+                if (err == ESP_OK && total == expected_bytes) {
+                    drain_remaining(s_client);
+                    s_active_hdr_ctx = NULL;
+                    return ESP_OK;
+                }
+                if (err == ESP_OK) {
+                    ESP_LOGW(TAG, "Short binary read %u/%u from %s",
+                             (unsigned)total, (unsigned)expected_bytes, path);
+                    err = ESP_ERR_INVALID_SIZE;
+                }
             }
         }
-    }
 
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-    return err;
+        pico_bridge_client_deinit();
+        if (attempt == 1) {
+            return err;
+        }
+    }
+    return ESP_FAIL;
 }
 
 esp_err_t pico_bridge_poll_health(const pico_wifi_cfg_t *cfg, pico_bridge_state_t *out)
@@ -216,27 +314,23 @@ esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
                                bool ext_pwr,
                                pico_bridge_state_t *out)
 {
-    char body[288];
-    if (battery_valid) {
-        snprintf(body, sizeof(body),
-                 "{\"action\":\"%s\",\"shelf\":\"%s\",\"album_index\":%d,"
-                 "\"posture\":\"%s\",\"battery_pct\":%u,\"ext_pwr\":%s}",
-                 action ? action : "heartbeat",
-                 shelf ? shelf : "crate",
-                 album_index,
-                 posture ? posture : "unknown",
-                 battery_pct,
-                 ext_pwr ? "true" : "false");
-    } else {
-        snprintf(body, sizeof(body),
-                 "{\"action\":\"%s\",\"shelf\":\"%s\",\"album_index\":%d,"
-                 "\"posture\":\"%s\",\"ext_pwr\":%s}",
-                 action ? action : "heartbeat",
-                 shelf ? shelf : "crate",
-                 album_index,
-                 posture ? posture : "unknown",
-                 ext_pwr ? "true" : "false");
+    char revision[32] = {0};
+    if (s_shelf_ver > 0) {
+        snprintf(revision, sizeof(revision), ",\"shelf_ver\":%d", s_shelf_ver);
     }
+    char battery[8] = "null";
+    if (battery_valid) {
+        snprintf(battery, sizeof(battery), "%u", (unsigned)battery_pct);
+    }
+    char body[288];
+    snprintf(body, sizeof(body),
+             "{\"action\":\"%s\",\"shelf\":\"%s\",\"album_index\":%d,"
+             "\"posture\":\"%s\",\"battery_pct\":%s,\"ext_pwr\":%s%s}",
+             action ? action : "heartbeat",
+             shelf ? shelf : "crate",
+             album_index,
+             posture ? posture : "unknown",
+             battery, ext_pwr ? "true" : "false", revision);
 
     char resp[1024] = {0};
     esp_err_t err = http_request_json(cfg, "/api/cmd", body, resp, sizeof(resp));
@@ -276,9 +370,13 @@ esp_err_t pico_bridge_fetch_shelf_mono(const pico_wifi_cfg_t *cfg,
         }
     }
 
-    char path[160];
-    snprintf(path, sizeof(path), "/api/shelf/%s/%d/frame?profile=%s&fmt=mono&orient=%s",
-             sh, album_index, PICO_DISPLAY_PROFILE, landscape ? "landscape" : "portrait");
+    char revision[32] = {0};
+    if (s_shelf_ver > 0) {
+        snprintf(revision, sizeof(revision), "&shelf_ver=%d", s_shelf_ver);
+    }
+    char path[192];
+    snprintf(path, sizeof(path), "/api/shelf/%s/%d/frame?profile=%s&fmt=mono&orient=%s%s",
+             sh, album_index, PICO_DISPLAY_PROFILE, landscape ? "landscape" : "portrait", revision);
     esp_err_t err = http_fetch_binary(cfg, path, dst_103968, BSP_EPD_MONO_FRAME_BYTES);
     if (err != ESP_OK) return err;
 

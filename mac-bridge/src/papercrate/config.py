@@ -1,9 +1,37 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+
+from .cache_manager import write_private_bytes
+
+SUPPORTED_LANGUAGES: tuple[str, ...] = ("zh", "en")
+
+_ZH_ALIASES = frozenset({"zh", "zh-cn", "zh-hans", "zh_cn", "cn", "chinese"})
+_EN_ALIASES = frozenset({"en", "en-us", "en-gb", "en_us", "english"})
+
+
+def parse_language(raw: str) -> str:
+    """Parse and validate a language code into 'zh' or 'en'."""
+    norm = str(raw).strip().lower()
+    if norm in _ZH_ALIASES:
+        return "zh"
+    if norm in _EN_ALIASES:
+        return "en"
+    raise ValueError(f"Unsupported language: {raw}")
+
+
+def normalize_language(raw: str | None, default: str = "zh") -> str:
+    """Normalize an optional language code, falling back to default if empty or invalid."""
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return parse_language(raw)
+    except ValueError:
+        return default
 
 
 @dataclass(frozen=True)
@@ -16,6 +44,7 @@ class RuntimePaths:
     audio_cache_dir: Path
     log_dir: Path
     cookie_file: Path
+    settings_file: Path
     assets_dir: Path
     fonts_dir: Path | None
     migration_marker: Path
@@ -64,6 +93,7 @@ def resolve_paths(
     cover_cache_dir = cache_dir / "covers"
     audio_cache_dir = cache_dir / "audio"
     cookie_file = Path(e.get("PAPERCRATE_COOKIE_FILE") or (data_dir / "cookie.local.json")).expanduser()
+    settings_file = data_dir / "settings.json"
 
     repo_assets = bridge_root.parent / "docs" / "assets"
     assets_dir = Path(e.get("PAPERCRATE_ASSETS_DIR") or repo_assets).expanduser()
@@ -80,6 +110,7 @@ def resolve_paths(
         audio_cache_dir=audio_cache_dir,
         log_dir=log_dir,
         cookie_file=cookie_file,
+        settings_file=settings_file,
         assets_dir=assets_dir,
         fonts_dir=fonts_dir,
         migration_marker=migration_marker,
@@ -97,6 +128,38 @@ def ensure_runtime_dirs(paths: RuntimePaths) -> None:
         d.mkdir(parents=True, exist_ok=True)
 
 
+def load_persisted_language(settings_file: Path) -> str | None:
+    """Load persisted language preference from settings.json if valid."""
+    try:
+        if not settings_file.exists():
+            return None
+        data = json.loads(settings_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        raw = data.get("language")
+        if not raw or not isinstance(raw, str):
+            return None
+        return parse_language(raw)
+    except Exception:
+        return None
+
+
+def save_persisted_language(settings_file: Path, language: str) -> None:
+    """Validate and atomically persist language preference into settings.json (0600)."""
+    normalized = parse_language(language)
+    data: dict[str, object] = {}
+    try:
+        if settings_file.exists():
+            existing = json.loads(settings_file.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                data = existing
+    except Exception:
+        data = {}
+    data["language"] = normalized
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    write_private_bytes(settings_file, payload)
+
+
 PATHS = resolve_paths()
 ensure_runtime_dirs(PATHS)
 
@@ -109,6 +172,7 @@ MAC_BRIDGE_DIR = PATHS.mac_bridge_dir
 LOCAL_DIR = PATHS.data_dir
 DATA_DIR = PATHS.data_dir
 COOKIE_FILE = PATHS.cookie_file
+SETTINGS_FILE = PATHS.settings_file
 CACHE_DIR = PATHS.cache_dir
 COVER_CACHE_DIR = PATHS.cover_cache_dir
 AUDIO_CACHE_DIR = PATHS.audio_cache_dir
@@ -125,6 +189,8 @@ ADVERTISE_IP = os.environ.get("PAPERCRATE_ADVERTISE_IP", "").strip()
 MIRROR_ENABLED = _env_flag(os.environ, "PAPERCRATE_MIRROR_ENABLED", default=True)
 CACHE_MAX_MB = max(32, _env_int(os.environ, "PAPERCRATE_CACHE_MAX_MB", 512))
 LOG_LEVEL = (os.environ.get("PAPERCRATE_LOG_LEVEL", "INFO").strip() or "INFO").upper()
+LANGUAGE_ENV = os.environ.get("PAPERCRATE_LANGUAGE", "").strip()
+DEFAULT_LANGUAGE = normalize_language(LANGUAGE_ENV, default="zh")
 
 # Public fallback albums so Sticky works immediately before QR login
 DEFAULT_FALLBACK_ALBUM_IDS = ["18918", "18907", "18886"]

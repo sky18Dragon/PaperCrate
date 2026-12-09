@@ -27,7 +27,7 @@
 - **Dual-Mode Playback Engine (Mac Bridge)**:
   - **Mode 1 (`album_player`)**: Mac bridge fetches full-album track streams via `@neteasecloudmusicapienhanced/api` (after one-time QR login; cookies kept local) and plays sequentially via macOS `afplay` with zero client UI fragility.
   - **Mode 2 (`netease_mirror`)**: When the user plays audio in `NeteaseMusic.app`, `media-control` automatically takes over metadata/artwork sync and `play`/`pause`/`next`/`prev` control.
-- **Shelves**: Primary `"crate"` (`/album/sublist`) and secondary `"recent"` (`/record/recent/album`).
+- **Personal record shelf**: `"crate"` (`/album/sublist`).
 - **2-second Dwell Auto-Play**: Flipping via horizontal swipe or tilt updates preview with fast 1-bit refresh (~859 ms); settling 2.0 s (or tapping/OK) commits `select_album` and upgrades to 4-level grayscale (~1400 ms).
 
 ### 2.3 Display & Refresh Strategy
@@ -38,7 +38,7 @@
 ## 3. Critical M0 Verification Items
 1. Mac-side Now Playing metadata, artwork, and explicit `play`/`pause` control via `media-control` on macOS 27 + NetEase Cloud Music v3.1.14.
 2. Full-album playback trigger via `orpheus://album/<id>` (direct playback vs page navigation requiring macOS Accessibility fallback).
-3. Local `@neteasecloudmusicapienhanced/api` readiness for `/album`, `/login/qr/*`, `/album/sublist`, `/record/recent/album` and 4-level/1-bit cover preview quality.
+3. Local `@neteasecloudmusicapienhanced/api` readiness for `/album`, `/login/qr/*`, `/album/sublist` and 4-level/1-bit cover preview quality.
 4. (Awaiting USB device) Actual panel controller ID (`0x70`: SSD1677 vs SSD2677), refresh timing, and IMU physical axis orientation.
 
 ---

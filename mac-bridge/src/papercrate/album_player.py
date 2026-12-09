@@ -178,11 +178,15 @@ class AlbumPlayer:
             if gen != self._generation or self._stopping or self._paused:
                 return False
 
-        proc = subprocess.Popen(
-            ["/usr/bin/afplay", str(audio_path)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        try:
+            proc = subprocess.Popen(
+                ["/usr/bin/afplay", str(audio_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            self._finish_track(gen, None, failed=True)
+            return False
         with self._lock:
             if gen != self._generation or self._stopping or self._paused:
                 proc.terminate()
@@ -198,23 +202,23 @@ class AlbumPlayer:
         return True
 
     def _watch_process(self, proc: subprocess.Popen, gen: int) -> None:
-        rc = proc.wait()
+        self._finish_track(gen, proc, failed=proc.wait() != 0)
+
+    def _finish_track(self, gen: int, proc: subprocess.Popen | None, *, failed: bool) -> None:
         with self._lock:
             if gen != self._generation or self._stopping or self._proc is not proc:
                 return
             self._proc = None
-            if rc != 0:
-                return
-            if self._track_index + 1 < len(self._tracks):
+            idx = self._track_index
+            advance = idx + 1 < len(self._tracks)
+            if advance:
                 self._track_index += 1
-                advance = True
             else:
-                advance = False
                 self._paused = False
+        if (failed or not advance) and self._on_track_change:
+            self._on_track_change(idx, False)
         if advance:
             self._play_current(gen)
-        elif self._on_track_change:
-            self._on_track_change(self._track_index, False)
 
     def pause(self) -> bool:
         with self._lock:

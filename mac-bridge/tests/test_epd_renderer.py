@@ -1,7 +1,7 @@
 import io
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from papercrate.epd_renderer import (
     BSP_H,
@@ -18,6 +18,11 @@ from papercrate.epd_renderer import (
     PICO_WIRE_W,
     RenderModel,
     _JEWELCASE_LAYOUT,
+    _PICO_COVER_GAMMA_LUT,
+    _build_cover_tile,
+    _draw_cjk_aligned_text,
+    _load_font,
+    _lumi_gray8_to_gray4_level,
     clear_render_cache,
     orient_to_bsp,
     orient_to_wire,
@@ -313,3 +318,227 @@ def test_jewelcase_cover_both_devices_and_black_white_borders(
     # Wire payload sizes remain unchanged
     assert len(render_bsp_payload(m_black, orient=orient, fmt=fmt, profile=profile_id)) == expected_len
     assert len(render_bsp_payload(m_white, orient=orient, fmt=fmt, profile=profile_id)) == expected_len
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "fmt", "bx", "by", "h", "pad_x", "icon_w"),
+    [
+        (DEFAULT_PROFILE, "gray4", 456, 20, 30, 12, 12),
+        (PICO_PROFILE, "gray16", 648, 28, 44, 16, 16),
+    ],
+)
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_landscape_status_badge_pause_while_playing_and_play_when_paused(
+    profile_id: str,
+    fmt: str,
+    bx: int,
+    by: int,
+    h: int,
+    pad_x: int,
+    icon_w: int,
+    lang: str,
+):
+    ix = bx + pad_x
+    cy = by + h // 2
+    half_icon = max(6, h // 5)
+    bar_w = max(3, icon_w // 4)
+
+    playing_model = RenderModel(
+        album_name="Jay",
+        track_title="可爱女人",
+        artist="周杰伦",
+        playing=True,
+        track_index=0,
+        track_count=10,
+        language=lang,
+    )
+    img_play = render_card_image(playing_model, orient="landscape", fmt=fmt, profile=profile_id)
+    # Playing state -> solid black badge with white two-bar (||) icon
+    assert img_play.getpixel((ix + 1 + bar_w // 2, cy)) == 255
+    assert img_play.getpixel((ix + icon_w // 2, cy)) == 0
+    assert img_play.getpixel((ix + icon_w - 1 - bar_w // 2, cy)) == 255
+
+    paused_model = RenderModel(
+        album_name="Jay",
+        track_title="可爱女人",
+        artist="周杰伦",
+        playing=False,
+        track_index=0,
+        track_count=10,
+        language=lang,
+    )
+    img_pause = render_card_image(paused_model, orient="landscape", fmt=fmt, profile=profile_id)
+    # Paused state -> outlined white badge with black right-pointing triangle (>)
+    assert img_pause.getpixel((ix + 1, cy)) == 0
+    assert img_pause.getpixel((ix + icon_w - 1, cy)) == 0
+    assert img_pause.getpixel((ix + icon_w - 1, cy - half_icon)) == 255
+
+
+@pytest.mark.parametrize("font_size", [16, 24])
+def test_cjk_aligned_digits_vertical_center_matches_hanzi(font_size: int):
+    font = _load_font(font_size, bold=False)
+
+    def _vertical_bounds(text: str) -> tuple[int, int]:
+        canvas = Image.new("L", (400, 80), 255)
+        draw = ImageDraw.Draw(canvas)
+        _draw_cjk_aligned_text(draw, 16, 20, text, font, fill=0)
+        binary = canvas.point(lambda v: 0 if v < 165 else 255, mode="L")
+        ys = [
+            y
+            for y in range(binary.height)
+            for x in range(binary.width)
+            if binary.getpixel((x, y)) == 0
+        ]
+        assert ys
+        return min(ys), max(ys)
+
+    zh_min, zh_max = _vertical_bounds("发行于年月收录首")
+    num_min, num_max = _vertical_bounds("发行于20091020")
+    # Measure digits alone via _draw_cjk_aligned_text vs pure hanzi via same baseline
+    canvas_num = Image.new("L", (400, 80), 255)
+    draw_num = ImageDraw.Draw(canvas_num)
+    _draw_cjk_aligned_text(draw_num, 16, 20, "字20091020", font, fill=0)
+    bin_num = canvas_num.point(lambda v: 0 if v < 165 else 255, mode="L")
+    # Inspect x>=45 where only the digits "20091020" lie
+    char_w = int(round(draw_num.textlength("字", font=font)))
+    digit_ys = [
+        y
+        for y in range(bin_num.height)
+        for x in range(16 + char_w + 1, bin_num.width)
+        if bin_num.getpixel((x, y)) == 0
+    ]
+    assert digit_ys
+    zh_mid = (zh_min + zh_max) / 2.0
+    digit_mid = (min(digit_ys) + max(digit_ys)) / 2.0
+    assert abs(zh_mid - digit_mid) <= 1.5
+    assert num_min <= zh_max and num_max >= zh_min
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "fmt", "allowed"),
+    [
+        (DEFAULT_PROFILE, "gray4", {0, 85, 170, 255}),
+        (PICO_PROFILE, "gray16", {i * 17 for i in range(16)}),
+    ],
+)
+@pytest.mark.parametrize("orient", ["landscape", "portrait"])
+def test_bilingual_render_and_cache_separation(profile_id: str, fmt: str, allowed: set[int], orient: str):
+    clear_render_cache()
+    base = dict(
+        album_name="Michael Jackson's This Is It",
+        track_title="This Is It",
+        artist="Michael Jackson",
+        playing=True,
+        album_index=1,
+        album_count=17,
+        track_index=0,
+        track_count=20,
+        publish_time=1256515200000,
+        battery_pct=59,
+        ext_power=True,
+    )
+    m_zh = RenderModel(**base, language="zh")
+    m_en = RenderModel(**base, language="en")
+
+    img_zh = render_card_image(m_zh, orient=orient, fmt=fmt, profile=profile_id)
+    img_en = render_card_image(m_en, orient=orient, fmt=fmt, profile=profile_id)
+    assert set(img_zh.tobytes()).issubset(allowed)
+    assert set(img_en.tobytes()).issubset(allowed)
+
+    raw_zh = render_bsp_payload(m_zh, orient=orient, fmt=fmt, profile=profile_id)
+    raw_en = render_bsp_payload(m_en, orient=orient, fmt=fmt, profile=profile_id)
+    assert raw_zh != raw_en
+
+
+def test_pico_lumi_quantization_and_pack():
+    for v in range(14):
+        assert _lumi_gray8_to_gray4_level(v) == 0
+    assert _lumi_gray8_to_gray4_level(14) == 1
+    assert _lumi_gray8_to_gray4_level(25) == 1
+    assert _lumi_gray8_to_gray4_level(26) == 2
+    assert _lumi_gray8_to_gray4_level(247) == 15
+    assert _lumi_gray8_to_gray4_level(255) == 15
+    for k in range(16):
+        assert _lumi_gray8_to_gray4_level(k * 17) == k
+
+    # Unbiased rounding + deep-black crush in pack_gray16_pico:
+    # (0, 0)=13 -> 0, (1, 0)=14 -> 1 => byte 0 = 0x10
+    # (2, 0)=26 -> 2, (3, 0)=250 -> 15 => byte 1 = 0xF2
+    img = Image.new("L", (PICO_WIRE_W, PICO_WIRE_H), 255)
+    img.putpixel((0, 0), 13)
+    img.putpixel((1, 0), 14)
+    img.putpixel((2, 0), 26)
+    img.putpixel((3, 0), 250)
+    raw = pack_gray16_pico(img)
+    assert raw[0] == 0x10
+    assert raw[1] == 0xF2
+
+
+def test_pico_cover_gamma_and_ui_antialiasing():
+    assert _PICO_COVER_GAMMA_LUT[0] == 0
+    assert _PICO_COVER_GAMMA_LUT[255] == 255
+    assert _PICO_COVER_GAMMA_LUT[50] > 50
+
+    # Gradient cover verifies tone lift while preserving 16-level grid
+    grad = Image.new("L", (64, 64))
+    for y in range(64):
+        for x in range(64):
+            grad.putpixel((x, y), int((x / 63.0) * 255))
+    buf = io.BytesIO()
+    grad.save(buf, format="PNG")
+    tile = _build_cover_tile(buf.getvalue(), 128, "gray16", acrylic_sheen=False)
+    allowed_16 = {i * 17 for i in range(16)}
+    assert set(tile.getdata()).issubset(allowed_16)
+    assert len(set(tile.getdata())) >= 12
+
+    model = RenderModel(
+        album_name="范特西 Fantasy",
+        track_title="爱在西元前",
+        artist="周杰伦 Jay Chou",
+        playing=True,
+        album_index=0,
+        album_count=10,
+        track_index=1,
+        track_count=10,
+        battery_pct=88,
+        ext_power=False,
+    )
+    img_g16 = render_card_image(model, orient="landscape", fmt="gray16", profile=PICO_PROFILE)
+    # Text region on white background (right column) uses intermediate AA gray levels
+    text_crop = img_g16.crop((648, 120, 1184, 420))
+    text_levels = set(text_crop.getdata())
+    assert 0 in text_levels and 255 in text_levels
+    assert len(text_levels - {0, 255}) > 0
+
+    # Mono stays strictly 1-bit {0, 255}
+    img_mono = render_card_image(model, orient="landscape", fmt="mono", profile=PICO_PROFILE)
+    assert set(img_mono.getdata()).issubset({0, 255})
+
+
+def test_pico_clean_white_margin_and_no_cover_sheen():
+    clear_render_cache()
+    dark_cover = _solid_cover_png(64)
+    spec = _JEWELCASE_LAYOUT[(PICO_PROFILE, "portrait")]
+    case_w = spec.tray_w + spec.art_sz + spec.pad_r
+    case_h = spec.art_sz + spec.pad_tb * 2
+    art_x = spec.cx + spec.tray_w
+    art_y = spec.cy + spec.pad_tb
+
+    model = RenderModel(
+        album_name="Dark Cover",
+        track_title="Clean White",
+        artist="Tester",
+        cover_bytes=dark_cover,
+    )
+    img = render_card_image(model, orient="portrait", fmt="gray16", profile=PICO_PROFILE)
+
+    # Interior cover pixels away from retaining tabs have no diagonal acrylic sheen stripe
+    diag_band = img.crop((art_x + 40, art_y + 40, art_x + 140, art_y + 140))
+    lower_right = img.crop((art_x + 280, art_y + 280, art_x + 380, art_y + 380))
+    assert set(diag_band.getdata()) == set(lower_right.getdata())
+
+    # Margins >= 16px outside the extruded CD case remain strictly pure white {255}
+    bottom_margin = img.crop((0, spec.cy + case_h + spec.ext_b + 16, spec.stage_w, spec.stage_h))
+    right_margin = img.crop((spec.cx + case_w + spec.ext_r + 16, 0, spec.stage_w, spec.stage_h))
+    assert set(bottom_margin.getdata()) == {255}
+    assert set(right_margin.getdata()) == {255}

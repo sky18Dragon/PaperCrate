@@ -61,7 +61,7 @@ int waveform_temp_range_index(const EpdWaveform* waveform, int temperature) {
     if (waveform->num_temp_ranges == 0) {
         return -1;
     }
-    while (idx < waveform->num_temp_ranges - 1 && waveform->temp_intervals[idx].min < temperature) {
+    while (idx < waveform->num_temp_ranges - 1 && temperature >= waveform->temp_intervals[idx].max) {
         idx++;
     }
     return idx;
@@ -88,6 +88,8 @@ static const uint8_t* s_present_for;
 
 // 按波形表缓存每个 (to<<4|from) 最早动作的相号，同一张表反复刷不用重算。
 static const EpdWaveformPhases* s_first_active_phases;
+static const uint8_t* s_first_active_luts;
+static int s_first_active_count;
 static uint8_t s_first_active[256];
 
 void epd_set_leading_skip(bool enable) {
@@ -95,6 +97,13 @@ void epd_set_leading_skip(bool enable) {
 }
 
 void epd_leading_skip_discard(void) {
+    s_present_for = NULL;
+}
+
+void epd_leading_skip_invalidate(void) {
+    s_first_active_phases = NULL;
+    s_first_active_luts = NULL;
+    s_first_active_count = 0;
     s_present_for = NULL;
 }
 
@@ -117,6 +126,8 @@ static void build_first_active(const EpdWaveformPhases* phases) {
         }
     }
     s_first_active_phases = phases;
+    s_first_active_luts = phases->luts;
+    s_first_active_count = phases->phases;
 }
 
 // 差分图里出现过哪些 (to<<4)|from 字节。差分图在 PSRAM 里，事后再扫一遍要 15ms 左右，
@@ -157,7 +168,10 @@ __attribute__((optimize("O3"))) static void mark_present_line(
 __attribute__((optimize("O3"))) static int leading_skip_frames(
     const EpdWaveformPhases* phases, const uint8_t* data, EpdRect area
 ) {
-    if (phases != s_first_active_phases) build_first_active(phases);
+    if (phases != s_first_active_phases || phases->luts != s_first_active_luts
+        || phases->phases != s_first_active_count) {
+        build_first_active(phases);
+    }
 
     uint8_t* present = s_present;
     if (s_present_for != data) {
@@ -579,7 +593,7 @@ EpdRect epd_difference_image_base(
             break;
     }
     for (max_x = x_end - 1; max_x >= crop_to.x; max_x--) {
-        uint8_t mask = min_x % 2 ? 0xF0 : 0x0F;
+        uint8_t mask = max_x % 2 ? 0xF0 : 0x0F;
         if ((col_dirtyness[max_x / 2] & mask) != 0)
             break;
     }

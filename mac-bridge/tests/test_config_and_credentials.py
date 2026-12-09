@@ -1,6 +1,14 @@
 from pathlib import Path
 
-from papercrate.config import resolve_paths
+import pytest
+
+from papercrate.config import (
+    load_persisted_language,
+    normalize_language,
+    parse_language,
+    resolve_paths,
+    save_persisted_language,
+)
 from papercrate.credential_store import (
     FileCredentialStore,
     migrate_legacy_cookie_if_needed,
@@ -58,3 +66,24 @@ def test_log_sanitization():
     assert "xyz789" not in cleaned
     assert "tok_999" not in cleaned
     assert "[REDACTED]" in cleaned
+
+
+def test_language_parsing_and_persistence(tmp_path):
+    assert parse_language("zh-Hans") == "zh"
+    assert parse_language("ZH_CN") == "zh"
+    assert parse_language("en-US") == "en"
+    assert parse_language("English") == "en"
+    with pytest.raises(ValueError):
+        parse_language("ja")
+
+    assert normalize_language(None) == "zh"
+    assert normalize_language("invalid", default="en") == "en"
+    assert normalize_language("en") == "en"
+
+    settings_file = tmp_path / "settings.json"
+    assert load_persisted_language(settings_file) is None
+    save_persisted_language(settings_file, "en-GB")
+    assert load_persisted_language(settings_file) == "en"
+    assert (settings_file.stat().st_mode & 0o777) == 0o600
+    save_persisted_language(settings_file, "zh-CN")
+    assert load_persisted_language(settings_file) == "zh"

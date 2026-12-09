@@ -243,7 +243,18 @@ esp_err_t sticky_wifi_clear_config(void)
 void sticky_wifi_set_power_save(bool ext_power)
 {
     if (!s_stack_ready) return;
-    esp_wifi_set_ps(ext_power ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+    esp_wifi_set_ps(ext_power ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
+    ESP_LOGI(TAG, "Wi-Fi power save -> %s (ext_power=%d)",
+             ext_power ? "NONE" : "MAX_MODEM(listen=5)", (int)ext_power);
+}
+
+void sticky_wifi_stop(void)
+{
+    if (!s_stack_ready) return;
+    s_sta_connecting = false;
+    s_connected = false;
+    esp_wifi_disconnect();
+    esp_wifi_stop();
 }
 
 esp_err_t sticky_wifi_connect(const sticky_wifi_cfg_t *cfg, bool ext_power)
@@ -260,6 +271,7 @@ esp_err_t sticky_wifi_connect(const sticky_wifi_cfg_t *cfg, bool ext_power)
     strncpy((char *)sta_cfg.sta.ssid, cfg->ssid, sizeof(sta_cfg.sta.ssid) - 1);
     strncpy((char *)sta_cfg.sta.password, cfg->pass, sizeof(sta_cfg.sta.password) - 1);
     sta_cfg.sta.threshold.authmode = (cfg->pass[0] != '\0') ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    sta_cfg.sta.listen_interval = 5;
 
     ESP_ERROR_CHECK(esp_wifi_stop());
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));

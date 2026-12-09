@@ -7,12 +7,15 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "mono_expand.h"
+#include "read_pico_board.h"
 
 #define EPD_IDLE_POWEROFF_MS 8000LL
 
 static uint8_t *s_canvas;
 static uint8_t *s_last_album;
 static bool s_has_last_album;
+static bool s_last_album_landscape;
+static bool s_last_album_flip_180;
 static bool s_rails_on;
 static bool s_flip_180;
 static int64_t s_last_present_ms;
@@ -259,6 +262,9 @@ void pico_canvas_render_offline_overlay(bool landscape, const char *ip_str, cons
     }
 
     memcpy(s_canvas, s_last_album, BSP_EPD_GRAY16_FRAME_BYTES);
+    landscape = s_last_album_landscape;
+    bool live_flip_180 = s_flip_180;
+    s_flip_180 = s_last_album_flip_180;
     int w = landscape ? BSP_EPD_WIDTH : BSP_EPD_PORTRAIT_WIDTH;
     int h = landscape ? BSP_EPD_HEIGHT : BSP_EPD_PORTRAIT_HEIGHT;
     int bar_h = 84;
@@ -270,12 +276,14 @@ void pico_canvas_render_offline_overlay(bool landscape, const char *ip_str, cons
     draw_rect(landscape, bar_x, bar_y, bar_w, bar_h, 3, 0x0);
     draw_text_wrapped(landscape, bar_x + 20, bar_y + 18, l2, 2, 0x0, bar_w - 40, 24, 1);
     draw_text_wrapped(landscape, bar_x + 20, bar_y + 48, "RETRYING · PRESS KEY2 HOLD FOR SETUP", 2, 0x5, bar_w - 40, 22, 1);
+    s_flip_180 = live_flip_180;
 }
 
 static void mark_presented(esp_err_t err)
 {
-    if (err == ESP_OK) {
-        s_rails_on = true;
+    (void)err;
+    s_rails_on = read_pico_rails_on();
+    if (s_rails_on) {
         s_last_present_ms = esp_timer_get_time() / 1000;
     }
 }
@@ -287,16 +295,20 @@ esp_err_t pico_canvas_present_gray16(bool full_gc16)
     return err;
 }
 
-esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool full_gc16)
+esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool landscape, bool full_gc16)
 {
     if (!gray16_415872) return ESP_ERR_INVALID_ARG;
     memcpy(s_canvas, gray16_415872, BSP_EPD_GRAY16_FRAME_BYTES);
     if (s_flip_180) {
         pico_gray16_rotate_180(s_canvas, BSP_EPD_GRAY16_FRAME_BYTES);
     }
-    memcpy(s_last_album, s_canvas, BSP_EPD_GRAY16_FRAME_BYTES);
-    s_has_last_album = true;
     esp_err_t err = bsp_epd_update_gray16(s_canvas, full_gc16);
+    if (err == ESP_OK) {
+        memcpy(s_last_album, s_canvas, BSP_EPD_GRAY16_FRAME_BYTES);
+        s_last_album_landscape = landscape;
+        s_last_album_flip_180 = s_flip_180;
+        s_has_last_album = true;
+    }
     mark_presented(err);
     return err;
 }

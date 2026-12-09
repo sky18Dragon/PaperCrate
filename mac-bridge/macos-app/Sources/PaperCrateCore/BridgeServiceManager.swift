@@ -30,9 +30,22 @@ public final class BridgeServiceManager: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.papercrate.servicemanager")
     private var monitorTimer: DispatchSourceTimer?
-    private var isStopping = false
-    private var stopRequested = false
+    private let stopRequestLock = NSLock()
+    private var wantsStop = false
+    private var stopRequested: Bool {
+        get {
+            stopRequestLock.lock()
+            defer { stopRequestLock.unlock() }
+            return wantsStop
+        }
+        set {
+            stopRequestLock.lock()
+            wantsStop = newValue
+            stopRequestLock.unlock()
+        }
+    }
     private var isStarting = false
+    private var serviceGeneration: UInt64 = 0
     private var restartTimestamps: [Date] = []
     private let maxRestartsInWindow = 3
     private let restartWindowSeconds: TimeInterval = 120
@@ -148,15 +161,15 @@ public final class BridgeServiceManager: @unchecked Sendable {
     public func notifyNetworkChanged() {
         queue.async {
             guard self.lifecycleState == .running || self.lifecycleState == .waitingNetwork else { return }
+            let generation = self.serviceGeneration
             Task {
                 try? await self.apiClient.refreshNetwork()
-                await self.pollHealthOnce()
+                await self.pollHealthOnce(generation: generation)
             }
         }
     }
 
     public func applyUpdatedSettings() {
-        apiClient.updatePort(settings.bridgePort)
         restart()
     }
 
@@ -171,11 +184,11 @@ public final class BridgeServiceManager: @unchecked Sendable {
     }
 
     private func startInternal() {
-        if isStarting || lifecycleState == .running {
+        if stopRequested || isStarting || bridgeProcess != nil || ncmProcess != nil {
             return
         }
+        serviceGeneration &+= 1
         isStarting = true
-        isStopping = false
         defer { isStarting = false }
 
         emit(.starting, error: nil)
@@ -311,7 +324,7 @@ public final class BridgeServiceManager: @unchecked Sendable {
         proc.standardOutput = handle
         proc.standardError = handle
         proc.terminationHandler = { [weak self] finished in
-            self?.handleChildExit(name: "ncm-api", status: finished.terminationStatus)
+            self?.handleChildExit(finished, name: "ncm-api")
         }
         try proc.run()
         _ = setpgid(proc.processIdentifier, proc.processIdentifier)
@@ -353,7 +366,8 @@ public final class BridgeServiceManager: @unchecked Sendable {
             "PAPERCRATE_ADVERTISE_IP": settings.advertiseIP,
             "PAPERCRATE_MIRROR_ENABLED": settings.mirrorEnabled ? "1" : "0",
             "PAPERCRATE_CACHE_MAX_MB": String(settings.cacheMaxMB),
-            "PAPERCRATE_LOG_LEVEL": settings.logLevel
+            "PAPERCRATE_LOG_LEVEL": settings.logLevel,
+            "PAPERCRATE_LANGUAGE": settings.language.bridgeCode
         ]
         if let fonts = runtime.fontsDir {
             env["PAPERCRATE_FONTS_DIR"] = fonts.path
@@ -368,7 +382,7 @@ public final class BridgeServiceManager: @unchecked Sendable {
         proc.standardOutput = handle
         proc.standardError = handle
         proc.terminationHandler = { [weak self] finished in
-            self?.handleChildExit(name: "papercrate-bridge", status: finished.terminationStatus)
+            self?.handleChildExit(finished, name: "papercrate-bridge")
         }
         try proc.run()
         _ = setpgid(proc.processIdentifier, proc.processIdentifier)
@@ -455,7 +469,8 @@ public final class BridgeServiceManager: @unchecked Sendable {
         timer.schedule(deadline: .now() + 3.0, repeating: 3.0)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            Task { await self.pollHealthOnce() }
+            let generation = self.serviceGeneration
+            Task { await self.pollHealthOnce(generation: generation) }
         }
         monitorTimer = timer
         timer.resume()
@@ -466,12 +481,12 @@ public final class BridgeServiceManager: @unchecked Sendable {
         monitorTimer = nil
     }
 
-    private func pollHealthOnce() async {
-        guard !isStopping && !isStarting else { return }
+    private func pollHealthOnce(generation: UInt64) async {
         do {
             let snap = try await apiClient.fetchAdminStatus()
             queue.async {
-                guard !self.isStopping && !self.isStarting else { return }
+                guard generation == self.serviceGeneration, !self.stopRequested,
+                      self.bridgeProcess != nil else { return }
                 self.latestSnapshot = snap
                 let resolved = self.resolveStateFromSnapshot(snap)
                 self.emit(resolved, error: nil)
@@ -481,9 +496,11 @@ public final class BridgeServiceManager: @unchecked Sendable {
         }
     }
 
-    private func handleChildExit(name: String, status: Int32) {
+    private func handleChildExit(_ process: Process, name: String) {
         queue.async {
-            guard !self.isStopping && !self.isStarting else { return }
+            guard !self.stopRequested,
+                  self.bridgeProcess === process || self.ncmProcess === process else { return }
+            let status = process.terminationStatus
             self.logger.warn("Child process \(name) exited unexpectedly with status \(status)")
             self.stopInternal(keepErrorState: true)
 
@@ -506,15 +523,16 @@ public final class BridgeServiceManager: @unchecked Sendable {
             let delay = Self.restartDelaySeconds(attemptIndex: attempt)
             self.logger.info("Scheduling bridge restart attempt \(attempt + 1) in \(delay)s")
             self.emit(.starting, error: nil)
+            let generation = self.serviceGeneration
             self.queue.asyncAfter(deadline: .now() + delay) {
-                guard !self.isStopping else { return }
+                guard generation == self.serviceGeneration, !self.stopRequested else { return }
                 self.startInternal()
             }
         }
     }
 
     private func stopInternal(keepErrorState: Bool = false, emitAsync: Bool = true) {
-        isStopping = true
+        serviceGeneration &+= 1
         stopMonitorTimer()
 
         terminateProcessGroup(bridgeProcess)
@@ -540,7 +558,6 @@ public final class BridgeServiceManager: @unchecked Sendable {
                 lastError = nil
             }
         }
-        isStopping = false
     }
 
     private func terminateProcessGroup(_ proc: Process?) {

@@ -7,6 +7,7 @@ set(CODECRAFT_BSP_SOURCES
 set(CODECRAFT_BSP_REQUIRES
     esp_driver_gpio
     esp_driver_spi
+    esp_pm
     esp_timer
     freertos
     log

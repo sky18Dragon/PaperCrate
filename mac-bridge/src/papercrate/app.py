@@ -21,7 +21,7 @@ from .config import (
     DEVICE_TOKEN,
     PREFERRED_IFACE,
 )
-from .controller import PaperCrateController
+from .controller import PaperCrateController, StaleShelfError
 from .epd_renderer import DEFAULT_PROFILE, DISPLAY_PROFILES, DisplayProfile, validate_profile_format
 from .logging_utils import configure_logging
 from .network_utils import MdnsManager, list_lan_interfaces, resolve_lan_ip
@@ -147,6 +147,11 @@ def _validate_command_payload(payload: Any) -> dict[str, Any]:
         if idx < -10000 or idx > 10000:
             raise HTTPException(status_code=400, detail="album_index out of range")
         cleaned["album_index"] = idx
+    if "shelf_ver" in payload:
+        revision = payload["shelf_ver"]
+        if type(revision) is not int or not 1 <= revision <= 2_147_483_647:
+            raise HTTPException(status_code=400, detail="Invalid shelf_ver")
+        cleaned["shelf_ver"] = revision
     if "posture" in payload and payload["posture"] is not None:
         posture = str(payload["posture"]).strip()
         if len(posture) > 32:
@@ -158,6 +163,8 @@ def _validate_command_payload(payload: Any) -> dict[str, Any]:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid battery_pct")
         cleaned["battery_pct"] = max(0, min(100, batt))
+    elif "battery_pct" in payload:
+        cleaned["battery_pct"] = None
     if "ext_pwr" in payload and payload["ext_pwr"] is not None:
         cleaned["ext_pwr"] = bool(payload["ext_pwr"])
     return cleaned
@@ -284,7 +291,7 @@ def create_app(
 </style>
 </head>
 <body>
-  <h2><img src="/favicon.png" alt="" width="30" height="30" style="vertical-align:middle; margin-right:10px; border-radius:7px;" />PaperCrate 桌面唱片架控制台</h2>
+  <h2 id="pageHeading"><img src="/favicon.png" alt="" width="30" height="30" style="vertical-align:middle; margin-right:10px; border-radius:7px;" /><span id="headingText">PaperCrate 桌面唱片架控制台</span></h2>
   <div class="row">
     <div class="card" style="flex:1; min-width:300px;">
       <div id="status">Loading...</div>
@@ -298,6 +305,10 @@ def create_app(
           <option value="reterminal-sticky-v1">Sticky 3.97" (4阶灰度)</option>
           <option value="read-pico-v1">小纸 Pico 4.7" (16阶灰度)</option>
         </select>
+        <select id="selLang" aria-label="Language" style="padding:7px 10px; border-radius:6px; border:1px solid rgba(127,127,127,0.45); background:transparent; color:inherit;">
+          <option value="zh">中文</option>
+          <option value="en">English</option>
+        </select>
         <button class="sec" id="btnRefresh">刷新专辑库</button>
         <button class="sec" id="btnQr">网易云扫码登录</button>
         <button class="sec" id="btnLogout">退出登录</button>
@@ -310,10 +321,81 @@ def create_app(
     </div>
   </div>
   <div class="card" style="margin-top:20px;">
-    <strong>私人唱片架</strong>
+    <strong id="shelfTitle">私人唱片架</strong>
     <div id="shelfList" style="margin-top:10px;"></div>
   </div>
 <script>
+const I18N = {
+  zh: {
+    htmlLang: 'zh-CN',
+    title: 'PaperCrate Mac Bridge',
+    heading: 'PaperCrate 桌面唱片架控制台',
+    btnPrev: '上一曲',
+    btnPlay: '播放',
+    btnPause: '暂停',
+    btnNext: '下一曲',
+    btnOrient: '横屏/竖屏预览',
+    profileAria: '设备型号',
+    profileSticky: 'Sticky 3.97" (4阶灰度)',
+    profilePico: '小纸 Pico 4.7" (16阶灰度)',
+    langAria: '语言',
+    btnRefresh: '刷新专辑库',
+    btnQr: '网易云扫码登录',
+    btnLogout: '退出登录',
+    shelfTitle: '私人唱片架',
+    emptyShelf: '暂无专辑',
+    playAlbum: '播整张',
+    ipLabel: 'Mac 局域网 IP: ',
+    modeLabel: '模式: ',
+    statusLabel: '状态: ',
+    authLabel: '授权: ',
+    currentLabel: '当前: ',
+    playingText: '❚❚ 播放中',
+    pausedText: '▶ 已暂停',
+    authLoggedIn: '已登录',
+    authGuest: '未登录(公开示例)',
+    modes: { album_player: '直接专辑播放', netease_mirror: '网易云桌面端镜像', idle: '待机' },
+    previewPico: 'EPD 实时预览 · 小纸 Pico (16阶灰度)',
+    previewSticky: 'EPD 实时预览 · Sticky (4阶灰度)',
+    qrPrompt: '请用网易云音乐 App 扫码',
+    qrSuccess: '登录成功，已同步私人唱片架！'
+  },
+  en: {
+    htmlLang: 'en',
+    title: 'PaperCrate Mac Bridge',
+    heading: 'PaperCrate Desktop Shelf Console',
+    btnPrev: 'Previous',
+    btnPlay: 'Play',
+    btnPause: 'Pause',
+    btnNext: 'Next',
+    btnOrient: 'Rotate Preview',
+    profileAria: 'Device Profile',
+    profileSticky: 'Sticky 3.97" (4-level Gray)',
+    profilePico: 'Read Pico 4.7" (16-level Gray)',
+    langAria: 'Language',
+    btnRefresh: 'Refresh Shelf',
+    btnQr: 'NetEase QR Sign-In',
+    btnLogout: 'Sign Out',
+    shelfTitle: 'Personal Crate',
+    emptyShelf: 'No albums',
+    playAlbum: 'Play Album',
+    ipLabel: 'Mac LAN IP: ',
+    modeLabel: 'Mode: ',
+    statusLabel: 'Status: ',
+    authLabel: 'Auth: ',
+    currentLabel: 'Now: ',
+    playingText: '❚❚ Playing',
+    pausedText: '▶ Paused',
+    authLoggedIn: 'Signed In',
+    authGuest: 'Guest (Fallback)',
+    modes: { album_player: 'Album Player', netease_mirror: 'NetEase Mirror', idle: 'Idle' },
+    previewPico: 'EPD Live Preview · Read Pico (16-level Gray)',
+    previewSticky: 'EPD Live Preview · Sticky (4-level Gray)',
+    qrPrompt: 'Scan with the NetEase Cloud Music app',
+    qrSuccess: 'Signed in! Personal crate synced.'
+  }
+};
+let currentLang = 'zh';
 let previewOrient = 'landscape';
 let previewProfile = 'reterminal-sticky-v1';
 function clearNode(node) {
@@ -337,35 +419,62 @@ function addTextLine(parent, parts) {
   parent.appendChild(div);
   return div;
 }
+function applyConsoleLocale(lang) {
+  const t = I18N[lang] || I18N.zh;
+  document.documentElement.lang = t.htmlLang;
+  document.title = t.title;
+  document.getElementById('headingText').textContent = t.heading;
+  document.getElementById('btnPrev').textContent = t.btnPrev;
+  document.getElementById('btnPlay').textContent = t.btnPlay;
+  document.getElementById('btnPause').textContent = t.btnPause;
+  document.getElementById('btnNext').textContent = t.btnNext;
+  document.getElementById('btnOrient').textContent = t.btnOrient;
+  const selProfile = document.getElementById('selProfile');
+  selProfile.setAttribute('aria-label', t.profileAria);
+  for (const opt of selProfile.options) {
+    if (opt.value === 'reterminal-sticky-v1') opt.textContent = t.profileSticky;
+    if (opt.value === 'read-pico-v1') opt.textContent = t.profilePico;
+  }
+  const selLang = document.getElementById('selLang');
+  selLang.setAttribute('aria-label', t.langAria);
+  selLang.value = lang;
+  document.getElementById('btnRefresh').textContent = t.btnRefresh;
+  document.getElementById('btnQr').textContent = t.btnQr;
+  document.getElementById('btnLogout').textContent = t.btnLogout;
+  document.getElementById('shelfTitle').textContent = t.shelfTitle;
+}
 async function refreshUi() {
   const h = await fetch('/api/health').then(r => r.json());
+  currentLang = h.language === 'en' ? 'en' : 'zh';
+  const t = I18N[currentLang];
+  applyConsoleLocale(currentLang);
   const st = h.state || {};
   const statusEl = document.getElementById('status');
   clearNode(statusEl);
+  const modeKey = String(st.mode || 'idle');
+  const modeText = (t.modes && t.modes[modeKey]) ? t.modes[modeKey] : modeKey;
   addTextLine(statusEl, [
-    { bold: 'Mac 局域网 IP: ' },
+    { bold: t.ipLabel },
     { code: `${h.lan_ip}:${h.port}` },
     { text: ' | ' },
-    { bold: '模式: ' },
-    { text: String(st.mode || '-') },
+    { bold: t.modeLabel },
+    { text: modeText },
     { text: ' | ' },
-    { bold: '状态: ' },
-    { text: st.playing ? '▶ 播放中' : '❚❚ 已暂停' },
+    { bold: t.statusLabel },
+    { text: st.playing ? t.playingText : t.pausedText },
     { text: ' | ' },
-    { bold: '授权: ' },
-    { text: h.auth ? '已登录' : '未登录(公开示例)' },
+    { bold: t.authLabel },
+    { text: h.auth ? t.authLoggedIn : t.authGuest },
   ]);
   const line2 = addTextLine(statusEl, [
-    { bold: '当前: ' },
+    { bold: t.currentLabel },
     { text: `${st.track_title || '-'} — ${st.artist || '-'} 《${st.album_name || '-'}》` },
   ]);
   line2.className = 'meta';
 
   const isPico = previewProfile === 'read-pico-v1';
   const previewFmt = isPico ? 'gray16' : 'gray4';
-  document.getElementById('previewLabel').textContent = isPico
-    ? 'EPD 实时预览 · 小纸 Pico (16阶灰度)'
-    : 'EPD 实时预览 · Sticky (4阶灰度)';
+  document.getElementById('previewLabel').textContent = isPico ? t.previewPico : t.previewSticky;
   document.getElementById('preview').src = `/api/preview.png?orient=${encodeURIComponent(previewOrient)}&fmt=${previewFmt}&profile=${encodeURIComponent(previewProfile)}&t=${Date.now()}`;
   const shelf = await fetch('/api/shelf?kind=crate').then(r => r.json());
   const listEl = document.getElementById('shelfList');
@@ -373,7 +482,7 @@ async function refreshUi() {
   const albums = Array.isArray(shelf.albums) ? shelf.albums : [];
   if (!albums.length) {
     const empty = document.createElement('i');
-    empty.textContent = '暂无专辑';
+    empty.textContent = t.emptyShelf;
     listEl.appendChild(empty);
     return;
   }
@@ -388,8 +497,8 @@ async function refreshUi() {
     label.appendChild(document.createTextNode(` — ${String(a.artist || '')}`));
     const btn = document.createElement('button');
     btn.className = 'sec';
-    btn.textContent = '播整张';
-    btn.addEventListener('click', () => playAlbum(Number(a.index)));
+    btn.textContent = t.playAlbum;
+    btn.addEventListener('click', () => playAlbum(Number(a.index), shelf.shelf_ver));
     row.appendChild(label);
     row.appendChild(btn);
     listEl.appendChild(row);
@@ -399,8 +508,8 @@ async function cmd(action) {
   await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action})});
   setTimeout(refreshUi, 350);
 }
-async function playAlbum(album_index) {
-  await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select_album', shelf:'crate', album_index})});
+async function playAlbum(album_index, shelf_ver) {
+  await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select_album', shelf:'crate', album_index, shelf_ver})});
   setTimeout(refreshUi, 500);
 }
 async function refreshShelf() {
@@ -412,8 +521,13 @@ async function logoutAccount() {
   clearNode(document.getElementById('qrBox'));
   refreshUi();
 }
+async function changeLanguage(lang) {
+  await fetch('/api/settings/language', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({language: lang})});
+  await refreshUi();
+}
 let qrTimer = null;
 async function startQr() {
+  const t = I18N[currentLang] || I18N.zh;
   const data = await fetch('/api/auth/qr/start').then(r => r.json());
   const box = document.getElementById('qrBox');
   clearNode(box);
@@ -422,7 +536,7 @@ async function startQr() {
   img.src = String(data.qrimg || '');
   const msg = document.createElement('div');
   msg.id = 'qrMsg';
-  msg.textContent = '请用网易云音乐 App 扫码';
+  msg.textContent = t.qrPrompt;
   box.appendChild(img);
   box.appendChild(msg);
   clearInterval(qrTimer);
@@ -433,7 +547,7 @@ async function startQr() {
       clearInterval(qrTimer);
       clearNode(box);
       const done = document.createElement('b');
-      done.textContent = '登录成功，已同步私人唱片架！';
+      done.textContent = (I18N[currentLang] || I18N.zh).qrSuccess;
       box.appendChild(done);
       refreshUi();
     }
@@ -445,6 +559,7 @@ document.getElementById('btnPause').addEventListener('click', () => cmd('pause')
 document.getElementById('btnNext').addEventListener('click', () => cmd('next_track'));
 document.getElementById('btnOrient').addEventListener('click', () => { previewOrient = previewOrient === 'landscape' ? 'portrait' : 'landscape'; refreshUi(); });
 document.getElementById('selProfile').addEventListener('change', (e) => { previewProfile = e.target.value; refreshUi(); });
+document.getElementById('selLang').addEventListener('change', (e) => { changeLanguage(e.target.value); });
 document.getElementById('btnRefresh').addEventListener('click', refreshShelf);
 document.getElementById('btnQr').addEventListener('click', startQr);
 document.getElementById('btnLogout').addEventListener('click', logoutAccount);
@@ -472,6 +587,7 @@ setInterval(refreshUi, 4000);
             "port": runtime_cfg["port"],
             "mode": st["mode"],
             "auth": ctrl.has_auth,
+            "language": ctrl.get_language(),
             "crate_count": len(ctrl.shelves["crate"]),
             "protocol_version": 2,
             "profiles": list(DISPLAY_PROFILES.keys()),
@@ -499,6 +615,7 @@ setInterval(refreshUi, 4000);
             "mdns": mdns.as_dict(),
             "device": ctrl.get_device_status(),
             "auth": ctrl.has_auth,
+            "language": ctrl.get_language(),
             "crate_count": len(ctrl.shelves["crate"]),
             "state": ctrl.get_state_dict(),
             "mirror": ctrl.get_mirror_status(),
@@ -561,15 +678,33 @@ setInterval(refreshUi, 4000);
             level = str(payload["log_level"]).strip().upper()
             if level in ("DEBUG", "INFO", "WARNING", "ERROR"):
                 configure_logging(level=level, enable_file=False)
+        if "language" in payload and payload["language"] is not None:
+            try:
+                ctrl.set_language(str(payload["language"]))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         lan_ip = current_lan_ip()
         mdns.ensure_registered(lan_ip)
         return {
             "ok": True,
             "lan_ip": lan_ip,
+            "language": ctrl.get_language(),
             "mirror": ctrl.get_mirror_status(),
             "mdns": mdns.as_dict(),
             "cache": ctrl.cache_manager.get_stats(),
         }
+
+    @app.post("/api/settings/language")
+    def settings_set_language(request: Request, payload: dict[str, Any]):
+        _require_loopback(request, effective_admin_token)
+        raw_lang = payload.get("language") if isinstance(payload, dict) else None
+        if raw_lang is None or not str(raw_lang).strip():
+            raise HTTPException(status_code=400, detail="Missing language")
+        try:
+            lang = ctrl.set_language(str(raw_lang))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, "language": lang, "frame_ver": ctrl.state.frame_ver}
 
     @app.get("/api/auth/qr/start")
     def auth_qr_start(request: Request):
@@ -605,7 +740,7 @@ setInterval(refreshUi, 4000);
     def shelf_list(request: Request, kind: str = Query("crate", pattern="^crate$")):
         _require_device_auth(request, effective_device_token)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        return {"kind": kind, "albums": ctrl.get_shelf(kind)}
+        return ctrl.get_shelf_snapshot(kind)
 
     @app.post("/api/cmd")
     def http_cmd(request: Request, payload: dict[str, Any]):
@@ -639,19 +774,24 @@ setInterval(refreshUi, 4000);
         fmt: str = Query("mono"),
         orient: str = Query("landscape", pattern="^(landscape|portrait)$"),
         profile: str = Query(DEFAULT_PROFILE),
+        shelf_ver: int | None = Query(None, ge=1, le=2_147_483_647),
     ):
         _require_device_auth(request, effective_device_token)
         if kind != "crate":
             raise HTTPException(status_code=400, detail="Invalid shelf kind")
         prof = _validate_profile_or_400(profile, fmt)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        raw, frame_hash, ver = ctrl.render_frame_bytes(
-            fmt=fmt,
-            orient=orient,
-            shelf_kind=kind,
-            index=index,
-            profile=prof.profile_id,
-        )
+        try:
+            raw, frame_hash, ver = ctrl.render_frame_bytes(
+                fmt=fmt,
+                orient=orient,
+                shelf_kind=kind,
+                index=index,
+                profile=prof.profile_id,
+                shelf_ver=shelf_ver,
+            )
+        except StaleShelfError:
+            raise HTTPException(status_code=409, detail="Shelf changed")
         return Response(
             content=raw,
             media_type="application/octet-stream",

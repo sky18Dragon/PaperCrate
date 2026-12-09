@@ -81,6 +81,7 @@ public struct DesktopStatusSnapshot: Codable, Sendable, Equatable {
     public let mdns: MdnsStatusInfo
     public let device: DeviceStatusInfo
     public let auth: Bool
+    public let language: String?
     public let crate_count: Int
     public let state: BridgePlaybackState
     public let mirror: MirrorStatusInfo

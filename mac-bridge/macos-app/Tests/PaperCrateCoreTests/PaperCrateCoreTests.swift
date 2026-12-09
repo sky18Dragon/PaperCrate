@@ -47,6 +47,10 @@ final class PaperCrateCoreTests: XCTestCase {
     func testLocalizationCoversBothLanguages() {
         XCTAssertEqual(L10n.text("status.running", .zhHans), "正常运行")
         XCTAssertEqual(L10n.text("status.running", .en), "Running")
+        XCTAssertEqual(L10n.text("prefs.language.system", .zhHans), "跟随系统")
+        XCTAssertEqual(L10n.text("prefs.language.system", .en), "System")
+        XCTAssertEqual(AppLanguage.zhHans.bridgeCode, "zh")
+        XCTAssertEqual(AppLanguage.en.bridgeCode, "en")
     }
 
     func testLoggerRedactsSensitiveCookiesAndTokens() {
