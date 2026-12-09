@@ -45,6 +45,7 @@ esp_err_t epd_canvas_present_gray4(void);
 /* Direct raw buffer blit hooks for M3 Wi-Fi pre-rendered frames (480x800 packed). */
 esp_err_t epd_canvas_blit_raw_mono(const uint8_t *mono_48k, bool full);
 esp_err_t epd_canvas_blit_raw_gray4(const uint8_t *gray4_96k);
+esp_err_t epd_canvas_sleep(void);
 
 #ifdef __cplusplus
 }

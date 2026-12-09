@@ -4,6 +4,7 @@ idf_component_register(
         "core/mini_json.c"
         "core/posture_fsm.c"
         "core/mono_expand.c"
+        "core/pico_power_policy.c"
         "net/pico_wifi.c"
         "net/pico_bridge_client.c"
         "drivers/pico_input.c"
@@ -26,6 +27,8 @@ idf_component_register(
         esp_http_client
         lwip
         esp_timer
+        esp_pm
         esp_hw_support
         esp_driver_gpio
+        esp_driver_usb_serial_jtag
 )

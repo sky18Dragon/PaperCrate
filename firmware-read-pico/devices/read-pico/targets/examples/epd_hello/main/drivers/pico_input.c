@@ -2,8 +2,11 @@
 
 #include <stdlib.h>
 
+#include "driver/gpio.h"
+#include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "read_pico_board.h"
 
 #define PICO_KEY_AREA_TOP       1300
 #define PICO_KEY_PITCH          160
@@ -24,6 +27,80 @@ static int s_start_x;
 static int s_start_y;
 static int s_last_x;
 static int s_last_y;
+
+static TaskHandle_t s_notify_task;
+static uint32_t s_notify_bit;
+static bool s_irq_attached;
+
+static void IRAM_ATTR tp_int_isr(void *arg)
+{
+    (void)arg;
+    BaseType_t hpw = pdFALSE;
+    if (s_notify_task && s_notify_bit) {
+        xTaskNotifyFromISR(s_notify_task, s_notify_bit, eSetBits, &hpw);
+        if (hpw) {
+            portYIELD_FROM_ISR();
+        }
+    }
+}
+
+static esp_err_t tp_irq_attach(void)
+{
+    if (!s_notify_task || !s_notify_bit) return ESP_OK;
+    if (s_irq_attached) return ESP_OK;
+
+    gpio_num_t pin = (gpio_num_t)READ_PICO_TP_INT_GPIO;
+    gpio_sleep_sel_dis(pin);
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << pin,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_NEGEDGE,
+    };
+    esp_err_t err = gpio_config(&io);
+    if (err != ESP_OK) return err;
+
+    err = gpio_isr_handler_add(pin, tp_int_isr, NULL);
+    if (err == ESP_ERR_INVALID_STATE) {
+        esp_err_t svc_err = gpio_install_isr_service(0);
+        if (svc_err == ESP_OK || svc_err == ESP_ERR_INVALID_STATE) {
+            err = gpio_isr_handler_add(pin, tp_int_isr, NULL);
+        } else {
+            err = svc_err;
+        }
+    }
+    if (err == ESP_OK) {
+        s_irq_attached = true;
+    }
+    return err;
+}
+
+esp_err_t pico_input_irq_init(TaskHandle_t notify_task, uint32_t notify_bit)
+{
+    s_notify_task = notify_task;
+    s_notify_bit = notify_bit;
+    return tp_irq_attach();
+}
+
+void pico_input_irq_suspend(void)
+{
+    if (!s_irq_attached) return;
+    gpio_num_t pin = (gpio_num_t)READ_PICO_TP_INT_GPIO;
+    gpio_isr_handler_remove(pin);
+    gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+    s_irq_attached = false;
+}
+
+void pico_input_irq_resume(void)
+{
+    (void)tp_irq_attach();
+}
+
+bool pico_input_is_active(void)
+{
+    return s_touch_active;
+}
 
 static int hit_bezel_key(uint16_t x, uint16_t y)
 {

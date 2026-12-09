@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from .config import FONTS_DIR
+from .config import FONTS_DIR, normalize_language
 
 BSP_W = 480
 BSP_H = 800
@@ -28,6 +29,10 @@ PICO_GRAY16_STRIDE = PICO_WIRE_W // 2    # 608
 PICO_GRAY16_BYTES = PICO_GRAY16_STRIDE * PICO_WIRE_H  # 415872
 
 _TZ_CST = timezone(timedelta(hours=8))
+_EN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_CJK_NUM_RUN_RE = re.compile(r"([0-9]+(?:(?:\s*/\s*[0-9]+)|%)?)")
+_CJK_REF_SAMPLE = "发行于年月收录首第张充电"
+_NUM_REF_SAMPLE = "0123456789/%"
 
 BOLD_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
@@ -243,6 +248,120 @@ def _wrap_title(
     return lines or [""], f_small
 
 
+def _has_cjk(text: str) -> bool:
+    return any(0x3400 <= ord(ch) <= 0x9FFF for ch in text)
+
+
+@lru_cache(maxsize=32)
+def _load_scaled_font_by_path(path: str, size: int, index: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(path, size=size, index=index)
+
+
+def _load_digit_font(
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    scale: float = 0.88,
+) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    path = getattr(font, "path", None)
+    size = getattr(font, "size", None)
+    if path and size:
+        scaled = max(10, int(round(size * scale)))
+        if scaled != size:
+            try:
+                return _load_scaled_font_by_path(str(path), scaled, int(getattr(font, "index", 0) or 0))
+            except OSError:
+                pass
+    return font
+
+
+def _should_align_cjk_digits(text: str) -> bool:
+    return bool(text) and _has_cjk(text) and any("0" <= ch <= "9" for ch in text)
+
+
+def _measure_cjk_aligned_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    digit_scale: float = 0.88,
+) -> float:
+    if not _should_align_cjk_digits(text):
+        return float(draw.textlength(text, font=font))
+    num_font = _load_digit_font(font, scale=digit_scale)
+    total = 0.0
+    for idx, seg in enumerate(_CJK_NUM_RUN_RE.split(text)):
+        if not seg:
+            continue
+        f_seg = num_font if (idx % 2 == 1) else font
+        total += float(draw.textlength(seg, font=f_seg))
+    return total
+
+
+def _truncate_cjk_aligned_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    max_w: int,
+    digit_scale: float = 0.88,
+) -> str:
+    if not text:
+        return ""
+    if _measure_cjk_aligned_text(draw, text, font, digit_scale=digit_scale) <= max_w:
+        return text
+    trimmed = text.rstrip()
+    while len(trimmed) > 1 and _measure_cjk_aligned_text(draw, trimmed + "…", font, digit_scale=digit_scale) > max_w:
+        trimmed = trimmed[:-1]
+    return trimmed.rstrip() + "…"
+
+
+def _draw_cjk_aligned_text(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    fill: int,
+    digit_scale: float = 0.88,
+) -> None:
+    if not _should_align_cjk_digits(text):
+        draw.text((x, y), text, fill=fill, font=font)
+        return
+    num_font = _load_digit_font(font, scale=digit_scale)
+    zh_bbox = draw.textbbox((0, 0), _CJK_REF_SAMPLE, font=font)
+    num_bbox = draw.textbbox((0, 0), _NUM_REF_SAMPLE, font=num_font)
+    zh_mid = (zh_bbox[1] + zh_bbox[3]) / 2.0
+    num_mid = (num_bbox[1] + num_bbox[3]) / 2.0
+    dy = int(round(zh_mid - num_mid))
+
+    cur_x = float(x)
+    for idx, seg in enumerate(_CJK_NUM_RUN_RE.split(text)):
+        if not seg:
+            continue
+        if idx % 2 == 1:
+            draw.text((int(round(cur_x)), y + dy), seg, fill=fill, font=num_font)
+            cur_x += float(draw.textlength(seg, font=num_font))
+        else:
+            draw.text((int(round(cur_x)), y), seg, fill=fill, font=font)
+            cur_x += float(draw.textlength(seg, font=font))
+
+
+def _draw_cjk_aligned_centered_y(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    box_top: int,
+    box_h: int,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    fill: int,
+    digit_scale: float = 0.88,
+) -> None:
+    if not _should_align_cjk_digits(text):
+        _draw_text_centered_y(draw, x, box_top, box_h, text, font, fill=fill)
+        return
+    zh_bbox = draw.textbbox((0, 0), _CJK_REF_SAMPLE, font=font)
+    text_h = zh_bbox[3] - zh_bbox[1]
+    y = box_top + (box_h - text_h) // 2 - zh_bbox[1]
+    _draw_cjk_aligned_text(draw, x, y, text, font, fill=fill, digit_scale=digit_scale)
+
+
 def _draw_text_centered_y(
     draw: ImageDraw.ImageDraw,
     x: int,
@@ -270,14 +389,41 @@ def _draw_text_right(
     draw.text((right_x - w, y), text, fill=fill, font=font)
 
 
-def _format_publish_time(publish_time_ms: int) -> tuple[str, str]:
+def _format_publish_time(publish_time_ms: int, language: str = "zh") -> tuple[str, str]:
     if not publish_time_ms or publish_time_ms <= 0:
         return "", ""
     try:
         dt = datetime.fromtimestamp(publish_time_ms / 1000.0, tz=_TZ_CST)
-        return f"{dt.year}.{dt.month:02d}", f"{dt.year}年{dt.month}月"
+        lang = normalize_language(language)
+        if lang == "en":
+            return f"{dt.year}.{dt.month:02d}", f"{_EN_MONTHS[dt.month - 1]} {dt.year}"
+        return f"{dt.year}.{dt.month:02d}", f"{dt.year} 年 {dt.month} 月"
     except Exception:
         return "", ""
+
+
+def _lumi_gray8_to_gray4_level(v: int) -> int:
+    """Lumi 0.194.0-beta.5 8-bit to 4-bit quantizer with deep-black crush."""
+    q = (v * 15 + 127) // 255
+    if q == 1 and v <= 13:
+        q = 0
+    return q
+
+
+_PICO_GRAY8_TO_LEVEL: tuple[int, ...] = tuple(_lumi_gray8_to_gray4_level(v) for v in range(256))
+_PICO_GRAY8_TO_L16: list[int] = [q * 17 for q in _PICO_GRAY8_TO_LEVEL]
+_PICO_COVER_GAMMA_LUT: list[int] = [
+    0 if v == 0 else (255 if v == 255 else int(round(255.0 * ((v / 255.0) ** 0.88))))
+    for v in range(256)
+]
+_PICO_UI_WHITE_BG_LUT: list[int] = [
+    0 if v <= 64 else (255 if v >= 224 else _PICO_GRAY8_TO_L16[int(round((v - 64) * 255.0 / 160.0))])
+    for v in range(256)
+]
+_PICO_UI_BLACK_BG_LUT: list[int] = [
+    0 if v <= 48 else (255 if v >= 176 else _PICO_GRAY8_TO_L16[int(round((v - 48) * 255.0 / 128.0))])
+    for v in range(256)
+]
 
 
 def _quantize_gray4_l(img: Image.Image) -> Image.Image:
@@ -286,8 +432,7 @@ def _quantize_gray4_l(img: Image.Image) -> Image.Image:
 
 
 def _quantize_gray16_l(img: Image.Image) -> Image.Image:
-    lut = [(v >> 4) * 17 for v in range(256)]
-    return img.point(lut, mode="L")
+    return img.point(_PICO_GRAY8_TO_L16, mode="L")
 
 
 def orient_to_bsp(img: Image.Image, orient: str) -> Image.Image:
@@ -377,7 +522,8 @@ def pack_gray16_pico(wire_img_l: Image.Image) -> bytes:
     if wire_img_l.size != (PICO_WIRE_W, PICO_WIRE_H):
         raise ValueError(f"Expected {PICO_WIRE_W}x{PICO_WIRE_H}, got {wire_img_l.size}")
     raw = wire_img_l.convert("L").tobytes()
-    out = bytes((b1 & 0xF0) | (b0 >> 4) for b0, b1 in zip(raw[0::2], raw[1::2]))
+    lvl = _PICO_GRAY8_TO_LEVEL
+    out = bytes((lvl[b1] << 4) | lvl[b0] for b0, b1 in zip(raw[0::2], raw[1::2]))
     if len(out) != PICO_GRAY16_BYTES:
         raise RuntimeError(f"Unexpected gray16 payload size: {len(out)} != {PICO_GRAY16_BYTES}")
     return out
@@ -399,6 +545,7 @@ class RenderModel:
     battery_pct: int | None = None
     ext_power: bool = False
     cover_bytes: bytes | None = None
+    language: str = "zh"
 
 
 def _build_cover_tile(
@@ -412,8 +559,13 @@ def _build_cover_tile(
             src = Image.open(io.BytesIO(cover_bytes)).convert("L")
             sq = ImageOps.fit(src, (size, size), method=Image.Resampling.LANCZOS)
             sq = ImageOps.autocontrast(sq, cutoff=1)
-            sq = ImageEnhance.Contrast(sq).enhance(1.22)
-            sq = ImageEnhance.Sharpness(sq).enhance(1.35)
+            if fmt == "gray16":
+                sq = ImageEnhance.Contrast(sq).enhance(1.10)
+                sq = ImageEnhance.Sharpness(sq).enhance(1.20)
+                sq = sq.point(_PICO_COVER_GAMMA_LUT, mode="L")
+            else:
+                sq = ImageEnhance.Contrast(sq).enhance(1.22)
+                sq = ImageEnhance.Sharpness(sq).enhance(1.35)
             if acrylic_sheen and fmt != "mono":
                 sq = ImageChops.add(sq, _build_acrylic_sheen_mask(size))
             if fmt == "mono":
@@ -445,6 +597,12 @@ def _build_cover_tile(
     return tile.convert("1", dither=Image.Dither.NONE).convert("L")
 
 
+def _status_badge_label(playing: bool, language: str = "zh") -> str:
+    if normalize_language(language) == "zh":
+        return "播放中" if playing else "已暂停"
+    return "PLAYING" if playing else "PAUSED"
+
+
 def _draw_status_badge(
     draw: ImageDraw.ImageDraw,
     x: int,
@@ -455,8 +613,9 @@ def _draw_status_badge(
     pad_x: int = 12,
     icon_w: int = 12,
     gap: int = 7,
+    language: str = "zh",
 ) -> int:
-    label = "PLAYING" if playing else "PAUSED"
+    label = _status_badge_label(playing, language=language)
     text_w = int(round(draw.textlength(label, font=font)))
     w = pad_x + icon_w + gap + text_w + pad_x
     cy = y + h // 2
@@ -465,13 +624,13 @@ def _draw_status_badge(
 
     if playing:
         draw.rectangle([x, y, x + w - 1, y + h - 1], fill=0)
-        draw.polygon([(ix + 1, cy - half_icon), (ix + 1, cy + half_icon), (ix + icon_w - 1, cy)], fill=255)
+        bar_w = max(3, icon_w // 4)
+        draw.rectangle([ix + 1, cy - half_icon, ix + 1 + bar_w, cy + half_icon], fill=255)
+        draw.rectangle([ix + icon_w - 1 - bar_w, cy - half_icon, ix + icon_w - 1, cy + half_icon], fill=255)
         _draw_text_centered_y(draw, ix + icon_w + gap, y, h, label, font, fill=255)
     else:
         draw.rectangle([x, y, x + w - 1, y + h - 1], fill=255, outline=0, width=2)
-        bar_w = max(3, icon_w // 4)
-        draw.rectangle([ix + 1, cy - half_icon, ix + 1 + bar_w, cy + half_icon], fill=0)
-        draw.rectangle([ix + icon_w - 1 - bar_w, cy - half_icon, ix + icon_w - 1, cy + half_icon], fill=0)
+        draw.polygon([(ix + 1, cy - half_icon), (ix + 1, cy + half_icon), (ix + icon_w - 1, cy)], fill=0)
         _draw_text_centered_y(draw, ix + icon_w + gap, y, h, label, font, fill=0)
     return w
 
@@ -483,9 +642,45 @@ def _measure_status_badge_width(
     pad_x: int = 12,
     icon_w: int = 12,
     gap: int = 7,
+    language: str = "zh",
 ) -> int:
-    label = "PLAYING" if playing else "PAUSED"
+    label = _status_badge_label(playing, language=language)
     return pad_x + icon_w + gap + int(round(draw.textlength(label, font=font))) + pad_x
+
+
+def _draw_bottom_battery(
+    draw: ImageDraw.ImageDraw,
+    rx: int,
+    bar_top: int,
+    bar_h: int,
+    pct: int,
+    ext_power: bool,
+    lang: str,
+    f_mono_b: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    f_cjk_b: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    icon_y: int,
+    icon_gap: int = 8,
+    icon_scale: float = 1.0,
+) -> None:
+    icon_total_w = int(round(21 * icon_scale)) + max(2, int(round(2 * icon_scale))) + 1
+    if lang == "zh" and ext_power:
+        pct_txt = f"充电 {pct}%"
+        pct_w = int(round(_measure_cjk_aligned_text(draw, pct_txt, f_cjk_b)))
+        _draw_cjk_aligned_centered_y(draw, rx - pct_w, bar_top, bar_h, pct_txt, f_cjk_b, fill=255)
+    else:
+        pct_txt = f"{'USB ' if (lang == 'en' and ext_power) else ''}{pct}%"
+        pct_w = int(round(draw.textlength(pct_txt, font=f_mono_b)))
+        _draw_text_centered_y(draw, rx - pct_w, bar_top, bar_h, pct_txt, f_mono_b, fill=255)
+    _draw_battery_icon(
+        draw,
+        rx - pct_w - icon_gap - icon_total_w,
+        icon_y,
+        pct,
+        ext_power,
+        fg=255,
+        bg=0,
+        scale=icon_scale,
+    )
 
 
 def _draw_battery_icon(
@@ -558,6 +753,18 @@ def _finalize_canvas(
     return canvas
 
 
+def _finalize_pico_gray16_canvas(
+    ui_layer: Image.Image,
+    inv_layer: Image.Image,
+    inv_rects: list[tuple[int, int, int, int]],
+) -> Image.Image:
+    canvas = ui_layer.point(_PICO_UI_WHITE_BG_LUT, mode="L")
+    inv_aa = inv_layer.point(_PICO_UI_BLACK_BG_LUT, mode="L")
+    for x0, y0, x1, y1 in inv_rects:
+        canvas.paste(inv_aa.crop((x0, y0, x1, y1)), (x0, y0))
+    return canvas
+
+
 _BAYER4: tuple[tuple[int, ...], ...] = (
     (0, 8, 2, 10),
     (12, 4, 14, 6),
@@ -600,12 +807,12 @@ _JEWELCASE_LAYOUT: dict[tuple[str, str], _JewelCaseSpec] = {
     (PICO_PROFILE, "portrait"): _JewelCaseSpec(
         stage_w=684, stage_h=682, cx=62, cy=96, tray_w=50, art_sz=468,
         pad_tb=6, pad_r=7, ext_r=13, ext_b=11, rib_step=6, hinge_h=22, tab_w=24, tab_h=5,
-        cast_gray=(18, 25, 15, 0.78), contact_gray=(5, 7, 4, 0.52), cast_mono=(15, 20, 9, 0.70),
+        cast_gray=(5, 7, 4, 0.62), contact_gray=(2, 3, 2, 0.55), cast_mono=(15, 20, 9, 0.70),
     ),
     (PICO_PROFILE, "landscape"): _JewelCaseSpec(
         stage_w=618, stage_h=620, cx=28, cy=66, tray_w=46, art_sz=446,
         pad_tb=6, pad_r=7, ext_r=12, ext_b=10, rib_step=6, hinge_h=22, tab_w=24, tab_h=5,
-        cast_gray=(17, 23, 14, 0.78), contact_gray=(5, 7, 4, 0.52), cast_mono=(14, 19, 8, 0.70),
+        cast_gray=(5, 6, 4, 0.62), contact_gray=(2, 3, 2, 0.55), cast_mono=(14, 19, 8, 0.70),
     ),
 }
 
@@ -659,7 +866,8 @@ def _build_acrylic_sheen_mask(art_sz: int) -> Image.Image:
 
 
 def _build_jewelcase_cover_tile(cover_bytes: bytes | None, art_sz: int, fmt: str) -> Image.Image:
-    return _build_cover_tile(cover_bytes, art_sz, fmt, acrylic_sheen=(fmt != "mono"))
+    # Omit diagonal acrylic sheen on Read Pico (gray16) where matte e-paper makes the highlight band look like shadow ghosting.
+    return _build_cover_tile(cover_bytes, art_sz, fmt, acrylic_sheen=(fmt == "gray4"))
 
 
 @lru_cache(maxsize=16)
@@ -686,7 +894,17 @@ def _build_jewelcase_stage(profile_id: str, orient: str, fmt: str) -> Image.Imag
         )
         return m.filter(ImageFilter.GaussianBlur(radius=radius)).tobytes()
 
-    if fmt in ("gray4", "gray16"):
+    if fmt == "gray16":
+        c_dx, c_dy, c_blur, c_peak = spec.cast_gray
+        k_dx, k_dy, k_blur, k_peak = spec.contact_gray
+        cast_raw = _blur_case_mask(c_dx, c_dy, c_blur)
+        contact_raw = _blur_case_mask(k_dx, k_dy, k_blur)
+        shaded = bytes(
+            255 if a < 0.14 else int(round(255.0 * (1.0 - min(0.82, a))))
+            for c, k in zip(cast_raw, contact_raw)
+            for a in (1.0 - (1.0 - (c / 255.0) * c_peak) * (1.0 - (k / 255.0) * k_peak),)
+        )
+    elif fmt == "gray4":
         c_dx, c_dy, c_blur, c_peak = spec.cast_gray
         k_dx, k_dy, k_blur, k_peak = spec.contact_gray
         cast_raw = _blur_case_mask(c_dx, c_dy, c_blur)
@@ -859,16 +1077,34 @@ def _paste_jewelcase_cover(
         draw.rectangle([art_x, art_y, art_x + spec.art_sz - 1, art_y + spec.art_sz - 1], outline=keyline_col, width=1)
 
 
+def _format_portrait_meta_line(ym_display: str, track_count: int, lang: str) -> str:
+    parts: list[str] = []
+    if lang == "en":
+        if ym_display:
+            parts.append(f"Released {ym_display}")
+        if track_count > 0:
+            parts.append(f"{track_count} Track" if track_count == 1 else f"{track_count} Tracks")
+    else:
+        if ym_display:
+            parts.append(f"发行于 {ym_display}")
+        if track_count > 0:
+            parts.append(f"收录 {track_count} 首")
+    return " · ".join(parts)
+
+
 def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
     w, h = (800, 480) if orient == "landscape" else (480, 800)
     light_gray = 170 if fmt == "gray4" else 0
+    lang = normalize_language(model.language)
 
-    f_mono_b = _load_mono_font(15, bold=True)
+    f_mono_b = _load_mono_font(17, bold=True)
     f_mono_top = _load_mono_font(15, bold=True)
-    f_badge = _load_mono_font(14, bold=True)
+    f_badge = _load_font(15, bold=True) if lang == "zh" else _load_mono_font(14, bold=True)
+    f_idx_zh = _load_font(17, bold=True)
     f_artist = _load_font(22, bold=False)
-    f_meta = _load_font(16, bold=False)
-    f_bar_cjk = _load_font(16, bold=True)
+    f_meta = _load_font(18, bold=True)
+    f_bar_cjk = _load_font(18, bold=True)
+    f_bar_en = _load_font(16, bold=True)
 
     # Layer 1: pure-black text & outlined shapes on white background (threshold v < 165 -> 0)
     ui_layer = Image.new("L", (w, h), 255)
@@ -884,11 +1120,11 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
         rx = tx + tw  # 780
 
         if model.playing:
-            bw = _measure_status_badge_width(inv_draw, True, f_badge)
-            _draw_status_badge(inv_draw, tx, 20, True, f_badge, h=30)
+            bw = _measure_status_badge_width(inv_draw, True, f_badge, language=lang)
+            _draw_status_badge(inv_draw, tx, 20, True, f_badge, h=30, language=lang)
             inv_rects.append((tx, 20, tx + bw, 50))
         else:
-            _draw_status_badge(ui_draw, tx, 20, False, f_badge, h=30)
+            _draw_status_badge(ui_draw, tx, 20, False, f_badge, h=30, language=lang)
 
         if model.track_count > 0:
             trk_txt = f"{model.track_index + 1:02d} / {model.track_count:02d}"
@@ -897,7 +1133,7 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
 
         ui_draw.rectangle([tx, 62, rx - 1, 63], fill=0)
 
-        title_src = model.track_title or model.album_name or "Ready"
+        title_src = model.track_title or model.album_name or ("就绪" if lang == "zh" else "Ready")
         lines, f_title = _wrap_title(ui_draw, title_src, tw, size_large=40, size_small=26, max_lines=2)
         line_h = 48 if len(lines) == 1 and f_title.size >= 38 else 34
         artist_str = _truncate_text(ui_draw, model.artist, f_artist, tw)
@@ -911,25 +1147,34 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
             ui_draw.text((tx, ty + 8), artist_str, fill=0, font=f_artist)
 
         inv_draw.rectangle([0, 432, w - 1, h - 1], fill=0)
-        _draw_text_centered_y(inv_draw, 20, 432, 48, "PAPERCRATE", f_mono_b, fill=255)
+        if lang == "zh":
+            _draw_text_centered_y(inv_draw, 20, 432, 48, "私人唱片架", f_bar_cjk, fill=255)
+        else:
+            _draw_text_centered_y(inv_draw, 20, 432, 48, "PAPERCRATE", f_mono_b, fill=255)
         if model.battery_pct is not None:
-            pct_txt = f"{'USB ' if model.ext_power else ''}{model.battery_pct}%"
-            pct_w = int(round(inv_draw.textlength(pct_txt, font=f_mono_b)))
-            _draw_text_centered_y(inv_draw, rx - pct_w, 432, 48, pct_txt, f_mono_b, fill=255)
-            _draw_battery_icon(inv_draw, rx - pct_w - 8 - 24, 450, model.battery_pct, model.ext_power, fg=255, bg=0)
+            _draw_bottom_battery(
+                inv_draw, rx, 432, 48, model.battery_pct, model.ext_power,
+                lang, f_mono_b, f_bar_cjk, icon_y=450, icon_gap=8, icon_scale=1.0,
+            )
         inv_rects.append((0, 432, w, h))
     else:
         tx, tw = 24, 432
         rx = tx + tw  # 456
 
-        shelf_idx_txt = f"NO. {model.album_index + 1:02d} / {max(1, model.album_count):02d}"
-        ui_draw.text((tx, 497), shelf_idx_txt, fill=0, font=f_mono_b)
+        if lang == "zh":
+            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
+            shelf_idx_txt = f"第 {album_number} / {max(1, model.album_count):02d} 张"
+            _draw_cjk_aligned_text(ui_draw, tx, 497, shelf_idx_txt, f_idx_zh, fill=0)
+        else:
+            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
+            shelf_idx_txt = f"NO. {album_number} / {max(1, model.album_count):02d}"
+            ui_draw.text((tx, 497), shelf_idx_txt, fill=0, font=f_mono_b)
 
-        ym_short, ym_zh = _format_publish_time(model.publish_time)
+        ym_short, ym_display = _format_publish_time(model.publish_time, language=lang)
         if ym_short:
             _draw_text_right(ui_draw, rx, 497, ym_short, f_mono_b, fill=0)
 
-        album_src = model.album_name or model.track_title or "PaperCrate"
+        album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
         lines, f_album = _wrap_title(ui_draw, album_src, tw, size_large=34, size_small=24, max_lines=2)
         line_h = 42 if len(lines) == 1 and f_album.size >= 32 else 32
         ty = 556
@@ -942,25 +1187,32 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
             ui_draw.text((tx, ty + 8), artist_str, fill=0, font=f_artist)
             ty += 38
 
-        meta_parts: list[str] = []
-        if ym_zh:
-            meta_parts.append(f"发行于 {ym_zh}")
-        if model.track_count > 0:
-            meta_parts.append(f"收录 {model.track_count} 首")
-        if meta_parts:
-            meta_str = _truncate_text(ui_draw, " · ".join(meta_parts), f_meta, tw)
-            ui_draw.text((tx, ty + 10), meta_str, fill=0, font=f_meta)
+        meta_raw = _format_portrait_meta_line(ym_display, model.track_count, lang)
+        if meta_raw:
+            if lang == "zh":
+                meta_str = _truncate_cjk_aligned_text(ui_draw, meta_raw, f_meta, tw)
+                _draw_cjk_aligned_text(ui_draw, tx, ty + 10, meta_str, f_meta, fill=0)
+            else:
+                meta_str = _truncate_text(ui_draw, meta_raw, f_meta, tw)
+                ui_draw.text((tx, ty + 10), meta_str, fill=0, font=f_meta)
 
         inv_draw.rectangle([0, 752, w - 1, h - 1], fill=0)
-        _draw_text_centered_y(inv_draw, tx, 752, 48, "横置放入播放", f_bar_cjk, fill=255)
+        if lang == "zh":
+            _draw_text_centered_y(inv_draw, tx, 752, 48, "横置放入播放", f_bar_cjk, fill=255)
+        else:
+            _draw_text_centered_y(inv_draw, tx, 752, 48, "Rotate to play", f_bar_en, fill=255)
         if model.battery_pct is not None:
-            pct_txt = f"{model.battery_pct}%"
-            pct_w = int(round(inv_draw.textlength(pct_txt, font=f_mono_b)))
-            _draw_text_centered_y(inv_draw, rx - pct_w, 752, 48, pct_txt, f_mono_b, fill=255)
-            _draw_battery_icon(inv_draw, rx - pct_w - 8 - 24, 770, model.battery_pct, model.ext_power, fg=255, bg=0)
+            _draw_bottom_battery(
+                inv_draw, rx, 752, 48, model.battery_pct, model.ext_power,
+                lang, f_mono_b, f_bar_cjk, icon_y=770, icon_gap=8, icon_scale=1.0,
+            )
         inv_rects.append((0, 752, w, h))
 
-    canvas = _finalize_canvas(ui_layer, inv_layer, inv_rects)
+    canvas = (
+        _finalize_pico_gray16_canvas(ui_layer, inv_layer, inv_rects)
+        if fmt == "gray16"
+        else _finalize_canvas(ui_layer, inv_layer, inv_rects)
+    )
     _paste_jewelcase_cover(canvas, model, DEFAULT_PROFILE, orient, fmt)
     draw = ImageDraw.Draw(canvas)
 
@@ -979,13 +1231,16 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
     """Render Swiss-grid card for Read Pico 4.7" (1216x684 landscape or 684x1216 portrait)."""
     w, h = (PICO_WIRE_W, PICO_WIRE_H) if orient == "landscape" else (PICO_WIRE_H, PICO_WIRE_W)
     light_gray = 170 if fmt == "gray16" else 0
+    lang = normalize_language(model.language)
 
     f_mono_b = _load_mono_font(22, bold=True)
     f_mono_top = _load_mono_font(22, bold=True)
-    f_badge = _load_mono_font(20, bold=True)
+    f_badge = _load_font(22, bold=True) if lang == "zh" else _load_mono_font(20, bold=True)
+    f_idx_zh = _load_font(22, bold=True)
     f_artist = _load_font(32, bold=False)
     f_meta = _load_font(24, bold=False)
     f_bar_cjk = _load_font(24, bold=True)
+    f_bar_en = _load_font(24, bold=True)
 
     ui_layer = Image.new("L", (w, h), 255)
     ui_draw = ImageDraw.Draw(ui_layer)
@@ -1002,11 +1257,11 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
 
         badge_h = 44
         if model.playing:
-            bw = _measure_status_badge_width(inv_draw, True, f_badge, pad_x=16, icon_w=16, gap=10)
-            _draw_status_badge(inv_draw, tx, 28, True, f_badge, h=badge_h, pad_x=16, icon_w=16, gap=10)
+            bw = _measure_status_badge_width(inv_draw, True, f_badge, pad_x=16, icon_w=16, gap=10, language=lang)
+            _draw_status_badge(inv_draw, tx, 28, True, f_badge, h=badge_h, pad_x=16, icon_w=16, gap=10, language=lang)
             inv_rects.append((tx, 28, tx + bw, 28 + badge_h))
         else:
-            _draw_status_badge(ui_draw, tx, 28, False, f_badge, h=badge_h, pad_x=16, icon_w=16, gap=10)
+            _draw_status_badge(ui_draw, tx, 28, False, f_badge, h=badge_h, pad_x=16, icon_w=16, gap=10, language=lang)
 
         if model.track_count > 0:
             trk_txt = f"{model.track_index + 1:02d} / {model.track_count:02d}"
@@ -1015,7 +1270,7 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
 
         ui_draw.rectangle([tx, 88, rx - 1, 90], fill=0)
 
-        title_src = model.track_title or model.album_name or "Ready"
+        title_src = model.track_title or model.album_name or ("就绪" if lang == "zh" else "Ready")
         lines, f_title = _wrap_title(ui_draw, title_src, tw, size_large=56, size_small=38, max_lines=2)
         line_h = 68 if len(lines) == 1 and f_title.size >= 52 else 50
         artist_str = _truncate_text(ui_draw, model.artist, f_artist, tw)
@@ -1029,20 +1284,14 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
             ui_draw.text((tx, ty + 14), artist_str, fill=0, font=f_artist)
 
         inv_draw.rectangle([0, bar_top, w - 1, h - 1], fill=0)
-        _draw_text_centered_y(inv_draw, 24, bar_top, h - bar_top, "PAPERCRATE · READ PICO", f_mono_b, fill=255)
+        if lang == "zh":
+            _draw_text_centered_y(inv_draw, 24, bar_top, h - bar_top, "私人唱片架 · 小纸", f_bar_cjk, fill=255)
+        else:
+            _draw_text_centered_y(inv_draw, 24, bar_top, h - bar_top, "PAPERCRATE · READ PICO", f_mono_b, fill=255)
         if model.battery_pct is not None:
-            pct_txt = f"{'USB ' if model.ext_power else ''}{model.battery_pct}%"
-            pct_w = int(round(inv_draw.textlength(pct_txt, font=f_mono_b)))
-            _draw_text_centered_y(inv_draw, rx - pct_w, bar_top, h - bar_top, pct_txt, f_mono_b, fill=255)
-            _draw_battery_icon(
-                inv_draw,
-                rx - pct_w - 12 - 34,
-                bar_top + 23,
-                model.battery_pct,
-                model.ext_power,
-                fg=255,
-                bg=0,
-                scale=1.5,
+            _draw_bottom_battery(
+                inv_draw, rx, bar_top, h - bar_top, model.battery_pct, model.ext_power,
+                lang, f_mono_b, f_bar_cjk, icon_y=bar_top + 23, icon_gap=12, icon_scale=1.5,
             )
         inv_rects.append((0, bar_top, w, h))
     else:
@@ -1051,14 +1300,20 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
         rx = tx + tw  # 650
         bar_top = 1152
 
-        shelf_idx_txt = f"NO. {model.album_index + 1:02d} / {max(1, model.album_count):02d}"
-        ui_draw.text((tx, 712), shelf_idx_txt, fill=0, font=f_mono_b)
+        if lang == "zh":
+            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
+            shelf_idx_txt = f"第 {album_number} / {max(1, model.album_count):02d} 张"
+            _draw_cjk_aligned_text(ui_draw, tx, 712, shelf_idx_txt, f_idx_zh, fill=0)
+        else:
+            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
+            shelf_idx_txt = f"NO. {album_number} / {max(1, model.album_count):02d}"
+            ui_draw.text((tx, 712), shelf_idx_txt, fill=0, font=f_mono_b)
 
-        ym_short, ym_zh = _format_publish_time(model.publish_time)
+        ym_short, ym_display = _format_publish_time(model.publish_time, language=lang)
         if ym_short:
             _draw_text_right(ui_draw, rx, 712, ym_short, f_mono_b, fill=0)
 
-        album_src = model.album_name or model.track_title or "PaperCrate"
+        album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
         lines, f_album = _wrap_title(ui_draw, album_src, tw, size_large=48, size_small=34, max_lines=2)
         line_h = 60 if len(lines) == 1 and f_album.size >= 44 else 46
         ty = 794
@@ -1071,34 +1326,32 @@ def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.
             ui_draw.text((tx, ty + 14), artist_str, fill=0, font=f_artist)
             ty += 56
 
-        meta_parts: list[str] = []
-        if ym_zh:
-            meta_parts.append(f"发行于 {ym_zh}")
-        if model.track_count > 0:
-            meta_parts.append(f"收录 {model.track_count} 首")
-        if meta_parts:
-            meta_str = _truncate_text(ui_draw, " · ".join(meta_parts), f_meta, tw)
-            ui_draw.text((tx, ty + 16), meta_str, fill=0, font=f_meta)
+        meta_raw = _format_portrait_meta_line(ym_display, model.track_count, lang)
+        if meta_raw:
+            if lang == "zh":
+                meta_str = _truncate_cjk_aligned_text(ui_draw, meta_raw, f_meta, tw)
+                _draw_cjk_aligned_text(ui_draw, tx, ty + 16, meta_str, f_meta, fill=0)
+            else:
+                meta_str = _truncate_text(ui_draw, meta_raw, f_meta, tw)
+                ui_draw.text((tx, ty + 16), meta_str, fill=0, font=f_meta)
 
         inv_draw.rectangle([0, bar_top, w - 1, h - 1], fill=0)
-        _draw_text_centered_y(inv_draw, tx, bar_top, h - bar_top, "横置放入播放", f_bar_cjk, fill=255)
+        if lang == "zh":
+            _draw_text_centered_y(inv_draw, tx, bar_top, h - bar_top, "横置放入播放", f_bar_cjk, fill=255)
+        else:
+            _draw_text_centered_y(inv_draw, tx, bar_top, h - bar_top, "Rotate to play", f_bar_en, fill=255)
         if model.battery_pct is not None:
-            pct_txt = f"{'USB ' if model.ext_power else ''}{model.battery_pct}%"
-            pct_w = int(round(inv_draw.textlength(pct_txt, font=f_mono_b)))
-            _draw_text_centered_y(inv_draw, rx - pct_w, bar_top, h - bar_top, pct_txt, f_mono_b, fill=255)
-            _draw_battery_icon(
-                inv_draw,
-                rx - pct_w - 12 - 34,
-                bar_top + 23,
-                model.battery_pct,
-                model.ext_power,
-                fg=255,
-                bg=0,
-                scale=1.5,
+            _draw_bottom_battery(
+                inv_draw, rx, bar_top, h - bar_top, model.battery_pct, model.ext_power,
+                lang, f_mono_b, f_bar_cjk, icon_y=bar_top + 23, icon_gap=12, icon_scale=1.5,
             )
         inv_rects.append((0, bar_top, w, h))
 
-    canvas = _finalize_canvas(ui_layer, inv_layer, inv_rects)
+    canvas = (
+        _finalize_pico_gray16_canvas(ui_layer, inv_layer, inv_rects)
+        if fmt == "gray16"
+        else _finalize_canvas(ui_layer, inv_layer, inv_rects)
+    )
     _paste_jewelcase_cover(canvas, model, PICO_PROFILE, orient, fmt)
     draw = ImageDraw.Draw(canvas)
 
@@ -1141,6 +1394,7 @@ def _model_cache_key(
         prof.packing_version,
         orient,
         fmt,
+        normalize_language(model.language),
         model.shelf_label,
         model.mode_label,
         model.album_name,

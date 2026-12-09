@@ -33,6 +33,11 @@ jobs:
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
             -o /tmp/test_mini_json && /tmp/test_mini_json
 
+          core=firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core
+          gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
+            firmware/tests/test_power_policy.c "$core/power_policy.c" \
+            -lm -o /tmp/test_sticky_power && /tmp/test_sticky_power
+
       - name: Build ESP32-S3 Firmware (epd_hello)
         run: |
           source /opt/esp/idf/export.sh
@@ -103,6 +108,22 @@ jobs:
             firmware-read-pico/tests/test_mono_expand.c \
             firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mono_expand.c \
             -o /tmp/test_mono_expand && /tmp/test_mono_expand
+
+          target=firmware-read-pico/devices/read-pico/targets
+          example="$target/examples/epd_hello"
+          core="$example/main/core"
+          gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
+            firmware-read-pico/tests/test_pico_power_policy.c \
+            "$core/pico_power_policy.c" "$core/posture_fsm.c" \
+            -lm -o /tmp/test_pico_power && /tmp/test_pico_power
+
+          wave="$example/components/e0470_epaper_waveform"
+          epd="$example/components/epdiy"
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -I"$target/bsp/include" -I"$wave/include" -I"$wave/waveforms" -I"$epd/include" -I"$epd/src" \
+            firmware-read-pico/tests/test_e0470_waveform.c "$target/bsp/src/bsp_epd_policy.c" \
+            "$wave/e0470_epaper_waveform.c" "$wave/e0470_epdw_pkg.c" \
+            -o /tmp/test_e0470_waveform && /tmp/test_e0470_waveform
 
       - name: Build Read Pico Firmware (epd_hello)
         run: |

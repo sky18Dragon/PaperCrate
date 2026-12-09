@@ -25,6 +25,8 @@ Upstream Firmware Baseline: `MindReset/read_pico_firmware@6a247cc94420b85c650b32
 3. **Serial Display Ownership**: Only a single display execution context may invoke `epdiy` refreshes; network tasks and input callbacks must never refresh concurrently. Failed refreshes must not advance `last_frame_ver`.
 4. **PSRAM Budget**: Do not copy Sticky's 16-slot cache (`16 × 415,872 B ≈ 6.65 MB` exceeds safe budget alongside `epdiy` `front_fb` + `back_fb` + `2×difference_fb` + Wi-Fi/LWIP buffers). Use a byte-budgeted LRU (e.g., 2–4 `mono` preview frames initially, tuned after heap/PSRAM measurement).
 
+**Experimental waveform — pending device acceptance.** The current 14-zone EPDW implementation is retained for evaluation. The factory VCOM requirement and the released waveform baseline still apply. Before promoting the experiment, record the panel revision, tested temperature range, repeated DU/GL16/GC16 display results, and recovery after a failed refresh. [Current waveform and refresh behavior](../firmware-read-pico/devices/read-pico/reference/display-refresh.md).
+
 ---
 
 ## 2. Confirmed Product & Interaction Requirements

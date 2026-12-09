@@ -81,3 +81,25 @@ def test_pause_during_download_prevents_afplay_and_resume_replays(tmp_path, monk
     assert len(spawned) == 1
     assert spawned[0][0] == "/usr/bin/afplay"
     player.stop()
+
+
+def test_failed_afplay_notifies_and_advances(tmp_path, monkeypatch):
+    finished = threading.Event()
+    events = []
+    returncodes = iter((1, 0))
+
+    class FakeProc:
+        def wait(self):
+            return next(returncodes)
+
+    def on_track_change(index, playing):
+        events.append((index, playing))
+        if index == 1 and not playing:
+            finished.set()
+
+    monkeypatch.setattr("papercrate.album_player.subprocess.Popen", lambda *args, **kwargs: FakeProc())
+    player = AlbumPlayer(lambda _: None, on_track_change, audio_cache_dir=tmp_path)
+    monkeypatch.setattr(player, "_download_audio", lambda track_id: tmp_path / f"{track_id}.mp3")
+    assert player.start_album([TrackItem("1", "First", ""), TrackItem("2", "Second", "")])
+    assert finished.wait(timeout=2)
+    assert events == [(0, True), (0, False), (1, True), (1, False)]

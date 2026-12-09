@@ -86,6 +86,10 @@ func runAllTests() throws {
     // 3. Localization
     check(L10n.text("status.running", .zhHans) == "正常运行", "zh-Hans running")
     check(L10n.text("status.running", .en) == "Running", "en running")
+    check(L10n.text("prefs.language.system", .zhHans) == "跟随系统", "zh-Hans system label")
+    check(L10n.text("prefs.language.system", .en) == "System", "en system label")
+    check(AppLanguage.zhHans.bridgeCode == "zh", "zh bridgeCode")
+    check(AppLanguage.en.bridgeCode == "en", "en bridgeCode")
     print("[PASS] testLocalizationCoversBothLanguages")
 
     // 4. Log redaction

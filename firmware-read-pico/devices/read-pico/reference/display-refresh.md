@@ -21,5 +21,7 @@
 ## Refresh Ownership & Error Recovery
 
 - Drive all `epdiy` refreshes serially from a single task or mutex-guarded context.
-- Power HV rails on with `epd_poweron()`, run `read_pico_epd_use_scan(READ_PICO_EPD_SCAN_FULL)` + `epd_lcd_set_prefill_lines(32)`, call `epd_hl_update_screen_full()` for `MODE_GC16`/`MODE_GL16` (or `epd_hl_update_screen()` for `MODE_DU`), and drop rails with `epd_poweroff()` when idle.
-- On `EPD_DRAW_EMPTY_LINE_QUEUE` underrun, fall back to `READ_PICO_EPD_PCLK_MIN_MHZ` (12 MHz), clear white (`epd_clear()`), and re-present with `epd_hl_update_screen_from_white(&hl, MODE_GC16, 25)`.
+- Waveforms use the CRC32-verified 14-zone EPDW package (`0..48°C`, `DU`/`GC16`/`GL16`) with Threshold DU (`to < 8 -> 0`, `to >= 8 -> 15`) and a GL16 white-to-white (`15 -> 15`) maintenance tick; live SY7636A temperature is compensated by `-4°C` and capped at `<= 26°C` (`E0470_PANEL_TEMP_MAX_C`) with hysteresis deadband between zones (`epd_leading_skip_invalidate()` on zone switch).
+- Power HV rails on with `epd_poweron()`, run `read_pico_epd_use_scan(READ_PICO_EPD_SCAN_FULL)` + `epd_lcd_set_prefill_lines(48)` (`64` after underrun recovery), call `epd_hl_update_screen_full()` for `MODE_GC16`/`MODE_GL16` (or `epd_hl_update_screen()` for `MODE_DU`), and drop rails with `epd_poweroff()` when idle.
+- Identical non-forced frames are skipped without waking HV rails; auto-GC16 anti-ghosting triggers after 4 consecutive GL16 updates or any DU burst (`>= 1` DU frame).
+- On `EPD_DRAW_EMPTY_LINE_QUEUE` underrun, fall back to `READ_PICO_EPD_PCLK_MIN_MHZ` (12 MHz) with `64` prefill lines, clear white (`epd_clear()`), and re-present with `epd_hl_update_screen_from_white(&hl, MODE_GC16, panel_temp_c)`.

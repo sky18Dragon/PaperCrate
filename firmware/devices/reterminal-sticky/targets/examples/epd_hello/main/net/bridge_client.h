@@ -22,10 +22,12 @@ typedef struct {
     int album_index;
     int album_count;
     int frame_ver;
+    int shelf_ver;
 } bridge_state_t;
 
 esp_err_t bridge_cache_init(void);
 void bridge_cache_clear(void);
+void bridge_client_deinit(void);
 
 esp_err_t bridge_client_poll_health(const sticky_wifi_cfg_t *cfg, bridge_state_t *out);
 

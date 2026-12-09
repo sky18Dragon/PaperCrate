@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "core/posture_fsm.c"
         "core/mini_json.c"
+        "core/power_policy.c"
         "drivers/sticky_power.c"
         "drivers/sticky_i2c1.c"
         "drivers/sticky_touch.c"
@@ -18,6 +19,7 @@ idf_component_register(
     REQUIRES
         bsp
         esp_psram
+        esp_pm
         esp_driver_gpio
         esp_driver_spi
         esp_driver_i2c

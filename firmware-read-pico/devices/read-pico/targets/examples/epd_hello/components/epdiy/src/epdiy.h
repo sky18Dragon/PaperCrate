@@ -556,6 +556,9 @@ int epd_lcd_prefill_lines(void);
  *  别的绘制误用；`epd_draw_base` 自己用完也会作废。 */
 void epd_leading_skip_discard(void);
 
+/** Invalidate cached leading-skip phase table when the active waveform zone changes. */
+void epd_leading_skip_invalidate(void);
+
 /**
  * 差分实际计算的列范围：crop_to 的列区间向外对齐到 32 像素。`epd_difference_image_cropped`
  * 只在这段列里算差分、标脏列，段外像素不会被驱动，回写 back_fb 也只应回写这一段。

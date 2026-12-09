@@ -211,6 +211,62 @@ def test_portrait_select_and_play_restart_when_resume_false(tmp_path):
     assert player.playing is True
 
 
+def test_telemetry_changes_invalidate_display_frame(tmp_path):
+    client, ctrl, _, _ = _make_client(tmp_path)
+
+    def heartbeat(battery_pct, ext_pwr):
+        return client.post("/api/cmd", json={
+            "action": "heartbeat", "battery_pct": battery_pct, "ext_pwr": ext_pwr, "posture": "portrait",
+        }).json()["frame_ver"]
+
+    initial = heartbeat(50, False)
+    assert heartbeat(50, False) == initial
+    assert heartbeat(70, False) == initial + 1
+    assert heartbeat(70, True) == initial + 2
+    assert heartbeat(None, True) == initial + 3
+    assert ctrl.build_render_model().battery_pct is None
+
+
+def test_mirror_loses_artwork_and_yields_after_source_is_gone(tmp_path):
+    client, ctrl, mirror, player = _make_client(tmp_path)
+    mirror.snapshot = MirrorSnapshot(True, True, "Track A", "Artist", "Album A", b"cover A")
+    ctrl.poll_mirror_once()
+    assert ctrl.build_render_model().cover_bytes == b"cover A"
+
+    mirror.snapshot = MirrorSnapshot(True, True, "Track B", "Artist", "Album B", None)
+    ctrl.poll_mirror_once()
+    assert ctrl.build_render_model().cover_bytes is None
+
+    mirror.snapshot = MirrorSnapshot(False, False, "", "", "", None)
+    ctrl.poll_mirror_once(require_running_app=True)
+    assert ctrl.state.mode == "idle"
+    assert not ctrl.state.playing
+    assert client.post("/api/cmd", json={"action": "play"}).json()["mode"] == "album_player"
+    assert player.playing
+
+
+def test_shelf_changes_keep_playing_album_and_reject_stale_preview_and_selection(tmp_path):
+    client, ctrl, _, _ = _make_client(tmp_path)
+    chosen = ctrl.select_album("crate", 0)
+    previous = chosen["shelf_ver"]
+    requested = client.get("/api/shelf?kind=crate").json()
+    assert requested["shelf_ver"] == previous
+    assert requested["albums"][0]["id"] == chosen["album_id"]
+
+    flipped = list(reversed(ctrl.shelves["crate"]))
+    ctrl.ncm.get_crate = lambda _: flipped
+    ctrl.refresh_shelves()
+    current = ctrl.get_state_dict()
+    assert current["shelf_ver"] != previous
+    assert current["album_id"] == chosen["album_id"]
+    assert current["album_index"] == len(flipped) - 1
+    assert client.get(f"/api/shelf/crate/0/frame?shelf_ver={previous}").status_code == 409
+    assert client.get(f"/api/shelf/crate/0/frame?shelf_ver={current['shelf_ver']}").status_code == 200
+    stale = client.post("/api/cmd", json={"action": "select_album", "album_index": 0, "shelf_ver": previous})
+    assert stale.json()["album_id"] == chosen["album_id"]
+    fresh = client.post("/api/cmd", json={"action": "select_album", "album_index": 0, "shelf_ver": current["shelf_ver"]})
+    assert fresh.json()["album_id"] == flipped[0].id
+
 def test_read_pico_profile_capabilities_frames_and_rejections(tmp_path):
     client, _, _, _ = _make_client(tmp_path)
 
@@ -265,3 +321,49 @@ def test_read_pico_profile_capabilities_frames_and_rejections(tmp_path):
     assert client.get(f"/api/frame/current?profile={DEFAULT_PROFILE}&fmt=gray16&orient=landscape").status_code == 400
     assert client.get(f"/api/shelf/crate/0/frame?profile={PICO_PROFILE}&fmt=gray4&orient=portrait").status_code == 400
     assert client.get("/api/preview.png?profile=unknown-v1&orient=portrait").status_code == 400
+
+
+def test_language_switching_persistence_and_console(tmp_path):
+    client, ctrl, mirror, player = _make_client(tmp_path)
+
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["language"] == "zh"
+
+    zh_frame = client.get("/api/frame/current?fmt=gray4&orient=portrait")
+    assert zh_frame.status_code == 200
+    zh_ver = int(zh_frame.headers["X-Frame-Ver"])
+    zh_hash = zh_frame.headers["X-Frame-Hash"]
+
+    # Switch to English via /api/settings/language
+    r_lang = client.post("/api/settings/language", json={"language": "en"})
+    assert r_lang.status_code == 200
+    assert r_lang.json()["language"] == "en"
+    assert r_lang.json()["frame_ver"] == zh_ver + 1
+    assert client.get("/api/health").json()["language"] == "en"
+
+    en_frame = client.get("/api/frame/current?fmt=gray4&orient=portrait")
+    assert en_frame.status_code == 200
+    assert int(en_frame.headers["X-Frame-Ver"]) == zh_ver + 1
+    assert en_frame.headers["X-Frame-Hash"] != zh_hash
+
+    # Invalid language is rejected with 400
+    assert client.post("/api/settings/language", json={"language": "fr"}).status_code == 400
+
+    # Admin config endpoint also switches language
+    r_cfg = client.post("/api/admin/config", json={"language": "zh-Hans"})
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["language"] == "zh"
+
+    # Persist English and verify a fresh controller loads it from settings.json
+    assert client.post("/api/settings/language", json={"language": "en"}).status_code == 200
+    cookie_file = tmp_path / "cookie.local.json"
+    ctrl2 = PaperCrateController(ncm=FakeNcm(), mirror=mirror, player=player, cookie_file=cookie_file)
+    assert ctrl2.get_language() == "en"
+
+    # Web Console serves language switcher and bilingual dictionary
+    r_html = client.get("/")
+    assert r_html.status_code == 200
+    assert "selLang" in r_html.text
+    assert "Rotate Preview" in r_html.text
+    assert "横屏/竖屏预览" in r_html.text

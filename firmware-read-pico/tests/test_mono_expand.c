@@ -59,12 +59,29 @@ static void test_rotate_180_mono(void)
     assert(memcmp(buf, orig, sizeof(orig)) == 0);
 }
 
+static void test_gray8_to_gray4_lumi_mapping(void)
+{
+    for (int v = 0; v <= 13; v++) {
+        assert(pico_gray8_to_gray4((uint8_t)v) == 0U);
+    }
+    for (int v = 14; v <= 25; v++) {
+        assert(pico_gray8_to_gray4((uint8_t)v) == 1U);
+    }
+    for (int k = 0; k < 16; k++) {
+        assert(pico_gray8_to_gray4((uint8_t)(k * 17)) == (uint8_t)k);
+    }
+    for (int v = 247; v <= 255; v++) {
+        assert(pico_gray8_to_gray4((uint8_t)v) == 15U);
+    }
+}
+
 int main(void)
 {
     test_all_four_bit_pairs();
     test_full_pico_frame_length();
     test_rotate_180_gray16();
     test_rotate_180_mono();
-    printf("PASS: test_mono_expand (4 suites)\n");
+    test_gray8_to_gray4_lumi_mapping();
+    printf("PASS: test_mono_expand (5 suites)\n");
     return 0;
 }

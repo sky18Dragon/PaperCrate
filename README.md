@@ -45,7 +45,7 @@ Driven by the onboard 6-axis IMU (`LSM6DS3TR-C`), Sticky automatically adapts it
   - **NetEase Desktop Mirroring**: Automatically detects active playback in macOS `NeteaseMusic.app` via `media-control`, mirroring live metadata and cover art while forwarding play/pause/next/previous actions.
 - **Local Web Console & LAN Discovery**:
   - FastAPI web console (`http://127.0.0.1:8787`) featuring QR login, shelf refresh, transport controls (`Prev` / `Play` / `Pause` / `Next`), clickable album list, and a live **Landscape / Portrait** 4-level grayscale preview.
-  - Advertises `_papercrate._tcp.local.` via mDNS so Sticky can resolve the bridge automatically on the LAN.
+  - The Mac advertises `_papercrate._tcp.local.` via mDNS. Sticky and Read Pico connect to the Mac address saved during Wi-Fi setup.
 - **SoftAP Provisioning & Power Management**:
   - Captive portal **`PaperCrate-Setup`** (`http://192.168.4.1`) with fast `2.4 GHz` Wi-Fi pre-scan and NVS persistence.
   - Polls the `BQ27220` fuel gauge and USB-C external-power status every `15 s`, dynamically toggles Wi-Fi power-save mode on battery vs USB, and supports deep sleep with `AI` button wake.
@@ -73,7 +73,7 @@ NetEase Cloud Music ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ─┬�
 3. Double-click **`PaperCrate.app`** — the PaperCrate icon appears in your macOS menu bar and automatically starts the background bridge (`:8787`) and local NetEase API (`:8788`).
 4. Click the menu bar icon:
    - Choose **「NetEase QR Sign-In」** to scan and sync your personal record shelf (`私人唱片架`).
-   - Copy the displayed **LAN URL** (e.g. `http://192.168.x.x:8787`) if needed for manual Sticky setup, or rely on automatic `_papercrate._tcp.local.` mDNS discovery.
+   - Copy the displayed **LAN URL** (e.g. `http://192.168.x.x:8787`) into the device's Wi-Fi setup page.
    - Use **「Open Personal Shelf / Open Web Console」** (`http://127.0.0.1:8787/`) for live Landscape/Portrait e-ink preview and full shelf browsing.
 
 > **Note on local self-built packages**: Development builds created locally without an Apple Developer ID certificate use ad-hoc signing (`--sign -`) and are not Apple-notarized. See [`docs/macos-release-guide.md`](docs/macos-release-guide.md) for Developer ID signing and notarization instructions.

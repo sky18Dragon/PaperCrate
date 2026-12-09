@@ -439,3 +439,8 @@ esp_err_t epd_canvas_blit_raw_gray4(const uint8_t *gray4_96k)
     s_has_prev = false;
     return bsp_epd_update_gray4(s_gray4);
 }
+
+esp_err_t epd_canvas_sleep(void)
+{
+    return bsp_epd_sleep();
+}

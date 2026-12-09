@@ -67,3 +67,12 @@ void pico_mono_rotate_180(uint8_t *buf, size_t len)
         buf[i] = reverse_bits8(buf[i]);
     }
 }
+
+uint8_t pico_gray8_to_gray4(uint8_t gray8)
+{
+    unsigned q = ((unsigned)gray8 * 15U + 127U) / 255U;
+    if (q == 1U && gray8 <= 13U) {
+        q = 0U;
+    }
+    return (uint8_t)q;
+}

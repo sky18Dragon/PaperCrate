@@ -18,6 +18,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var logsWindow: LogViewerWindowController?
     private var aboutWindow: AboutWindowController?
     private var signalSources: [DispatchSourceSignal] = []
+    private lazy var lastAppliedLanguageCode: String = settings.language.resolvedCode
+    private var lastSyncedBridgeLanguage: String?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         if !serviceManager.acquireSingleInstanceLock() {
@@ -31,10 +33,27 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         setupPopover()
 
         serviceManager.onStateChanged = { [weak self] state, snapshot, error in
+            if let snapLang = snapshot?.language {
+                if self?.lastSyncedBridgeLanguage == nil {
+                    self?.lastSyncedBridgeLanguage = snapLang
+                } else if snapLang != self?.lastSyncedBridgeLanguage {
+                    self?.lastSyncedBridgeLanguage = snapLang
+                    if let self, snapLang != self.settings.language.bridgeCode {
+                        self.settings.language = (snapLang == "en") ? .en : .zhHans
+                        self.lastAppliedLanguageCode = self.settings.language.resolvedCode
+                        self.aboutWindow?.close()
+                        self.aboutWindow = nil
+                        self.logsWindow?.close()
+                        self.logsWindow = nil
+                        self.qrWindow?.close()
+                        self.qrWindow = nil
+                    }
+                }
+            }
             self?.updateStatusIcon(state: state)
             self?.popoverVC.update(state: state, snapshot: snapshot, error: error)
             if self?.prefsWindow?.window?.isVisible == true {
-                self?.prefsWindow?.loadValues()
+                self?.prefsWindow?.refreshStatus()
             }
         }
 
@@ -144,7 +163,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task {
                     try? await self.serviceManager.apiClient.refreshShelf()
                     await MainActor.run {
-                        self.prefsWindow?.loadValues()
+                        self.prefsWindow?.refreshStatus()
                     }
                 }
             }
@@ -163,6 +182,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 onExportDiagnostics: { [weak self] in self?.exportDiagnostics() },
                 onSettingsChanged: { [weak self] in
                     guard let self else { return }
+                    self.lastSyncedBridgeLanguage = self.settings.language.bridgeCode
+                    let newLangCode = self.settings.language.resolvedCode
+                    if newLangCode != self.lastAppliedLanguageCode {
+                        self.lastAppliedLanguageCode = newLangCode
+                        self.aboutWindow?.close()
+                        self.aboutWindow = nil
+                        self.logsWindow?.close()
+                        self.logsWindow = nil
+                        self.qrWindow?.close()
+                        self.qrWindow = nil
+                        DispatchQueue.main.async { [weak self] in
+                            self?.prefsWindow = nil
+                        }
+                    }
                     self.popoverVC.update(
                         state: self.serviceManager.lifecycleState,
                         snapshot: self.serviceManager.latestSnapshot,
@@ -170,7 +203,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     )
                 }
             )
-        } else {
+        } else if prefsWindow?.window?.isVisible != true {
             prefsWindow?.loadValues()
         }
         prefsWindow?.showWindow(nil)

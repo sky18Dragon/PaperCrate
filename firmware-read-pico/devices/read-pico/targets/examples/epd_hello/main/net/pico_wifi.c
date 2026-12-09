@@ -246,7 +246,8 @@ esp_err_t pico_wifi_clear_config(void)
 void pico_wifi_set_power_save(bool ext_power)
 {
     if (!s_stack_ready) return;
-    esp_wifi_set_ps(ext_power ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+    esp_wifi_set_ps(ext_power ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
+    ESP_LOGI(TAG, "Wi-Fi PS -> %s (ext_power=%d)", ext_power ? "NONE" : "MAX_MODEM", ext_power);
 }
 
 esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power)
@@ -267,6 +268,7 @@ esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power)
     if (pass_len > sizeof(sta_cfg.sta.password)) pass_len = sizeof(sta_cfg.sta.password);
     memcpy(sta_cfg.sta.password, cfg->pass, pass_len);
     sta_cfg.sta.threshold.authmode = (cfg->pass[0] != '\0') ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    sta_cfg.sta.listen_interval = 5;
 
     esp_wifi_stop();
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));

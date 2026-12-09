@@ -5,7 +5,7 @@
 ## 1. Service Discovery & Transport
 
 - **mDNS Service**: `_papercrate._tcp.local`, port `8787` (TXT: `ver=1`, `proto=ws+http`).
-- **Fallback**: Device NVS-stored static host/IP (`PAPERCATE_HOST`, port `8787`).
+- **Firmware connection**: Sticky and Read Pico use the host/IP and port saved in device NVS by the provisioning portal.
 - **Control Channel**:
   - **HTTP Polling + Commands** (used by current firmware clients): `GET /api/health` polling + `POST /api/cmd` JSON commands.
   - **WebSocket** (also served by Mac Bridge): `ws://<host>:8787/ws` for push `state` broadcasts and JSON `cmd` messages.
@@ -152,7 +152,7 @@ Supported `action` values:
     }
   }
   ```
-- `GET /api/shelf?kind=crate` → JSON array of album metadata (`index`, `id`, `name`, `artist`, `track_count`, `publish_time`, `cover_hash`).
+- `GET /api/shelf?kind=crate` → JSON object with `kind`, `shelf_ver` and `albums`. Each album has `index`, `id`, `name`, `artist`, `track_count`, `publish_time` and `cover_hash`.
 - `POST /api/cmd` → accepts `cmd` JSON object and returns updated `state` JSON.
 - `GET /api/frame/current?fmt=<fmt>&orient=landscape|portrait&profile=<profile>`
   - Defaults: `profile=reterminal-sticky-v1`, `fmt=gray4`, `orient=landscape`.
@@ -160,5 +160,10 @@ Supported `action` values:
 - `GET /api/shelf/{kind}/{index}/frame?fmt=<fmt>&orient=landscape|portrait&profile=<profile>`
   - Defaults: `profile=reterminal-sticky-v1`, `fmt=mono`, `orient=landscape`.
   - Same binary headers and `400` validation on unknown `profile` or invalid `(profile, fmt)`.
+  - Optional `shelf_ver` pins the index to the shelf revision observed in `state`. A stale preview request returns HTTP `409`.
 - `GET /api/preview.png?orient=landscape|portrait&fmt=<fmt>&profile=<profile>` (loopback only)
   - Defaults: `profile=reterminal-sticky-v1`; if `fmt` is omitted, defaults to the profile's `default_fmt` (`gray4` or `gray16`).
+
+Updated firmware invalidates its preview cache when `state.shelf_ver` changes. Index-based selection commands with an outdated `shelf_ver` return the latest state without committing the selection. Clients may omit the field to use the legacy index behavior.
+
+`battery_pct: null` reports an unknown battery reading. A change in battery percentage or external power advances `frame_ver`.
