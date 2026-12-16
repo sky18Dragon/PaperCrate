@@ -9,6 +9,7 @@ import os
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -73,6 +74,18 @@ def _is_safe_cover_url(url: str) -> bool:
     except ValueError:
         pass
     return True
+
+
+def _neighbor_album_indices(idx: int, count: int) -> tuple[list[int], list[int]]:
+    """Return nearest-first (prev_indices, next_indices) for Cover Flow without duplicating slots."""
+    if count <= 1 or idx < 0:
+        return [], []
+    idx %= count
+    if count == 2:
+        return ([], [1]) if idx == 0 else ([0], [])
+    if count in (3, 4):
+        return [(idx - 1) % count], [(idx + 1) % count]
+    return [(idx - 1) % count, (idx - 2) % count], [(idx + 1) % count, (idx + 2) % count]
 
 
 @dataclass
@@ -457,6 +470,24 @@ class PaperCrateController:
         except Exception:
             return None
 
+    def _fetch_covers_for_albums(self, albums: list[AlbumEntry]) -> tuple[bytes | None, ...]:
+        if not albums:
+            return ()
+        if len(albums) == 1:
+            try:
+                return (self._fetch_cover_bytes(albums[0]),)
+            except Exception:
+                return (None,)
+        results: list[bytes | None] = [None] * len(albums)
+        with ThreadPoolExecutor(max_workers=min(4, len(albums))) as pool:
+            futures = [(i, pool.submit(self._fetch_cover_bytes, album)) for i, album in enumerate(albums)]
+            for i, fut in futures:
+                try:
+                    results[i] = fut.result()
+                except Exception:
+                    results[i] = None
+        return tuple(results)
+
     def refresh_shelves(self) -> dict[str, int]:
         crate: list[AlbumEntry] = []
         if self._cookie:
@@ -750,54 +781,88 @@ class PaperCrateController:
 
         return self.get_state_dict()
 
-    def build_render_model(self, shelf_kind: str | None = None, index: int | None = None) -> RenderModel:
+    def build_render_model(
+        self,
+        shelf_kind: str | None = None,
+        index: int | None = None,
+        include_neighbors: bool = True,
+    ) -> RenderModel:
+        center_album: AlbumEntry | None = None
+        prev_albums: list[AlbumEntry] = []
+        next_albums: list[AlbumEntry] = []
+
         with self._lock:
             lang = self._language
             raw_batt = self._device_telemetry.get("battery_pct")
             batt_pct = int(raw_batt) if raw_batt is not None else None
             ext_pwr = bool(self._device_telemetry.get("ext_pwr", False))
             shelf_label = "私人唱片架" if lang == "zh" else "Personal Crate"
+            items = list(self.shelves.get("crate", []))
 
-            if shelf_kind is not None and index is not None:
-                items = self.shelves.get("crate", [])
-                if items:
-                    idx = index % len(items)
-                    album = items[idx]
-                    cover = self._fetch_cover_bytes(album)
-                    return RenderModel(
-                        shelf_label=shelf_label,
-                        mode_label="唱片架预览" if lang == "zh" else "SHELF PREVIEW",
-                        album_name=album.name,
-                        track_title=album.name,
-                        artist=album.artist,
-                        playing=False,
-                        album_index=idx,
-                        album_count=len(items),
-                        track_count=album.track_count,
-                        publish_time=album.publish_time,
-                        battery_pct=batt_pct,
-                        ext_power=ext_pwr,
-                        cover_bytes=cover,
-                        language=lang,
-                    )
+            if shelf_kind is not None and index is not None and items:
+                idx = index % len(items)
+                center_album = items[idx]
+                if include_neighbors:
+                    p_idx, n_idx = _neighbor_album_indices(idx, len(items))
+                    prev_albums = [items[i] for i in p_idx]
+                    next_albums = [items[i] for i in n_idx]
+                base_model = RenderModel(
+                    shelf_label=shelf_label,
+                    mode_label="唱片架预览" if lang == "zh" else "SHELF PREVIEW",
+                    album_name=center_album.name,
+                    track_title=center_album.name,
+                    artist=center_album.artist,
+                    playing=False,
+                    album_index=idx,
+                    album_count=len(items),
+                    track_count=center_album.track_count,
+                    publish_time=center_album.publish_time,
+                    battery_pct=batt_pct,
+                    ext_power=ext_pwr,
+                    cover_bytes=None,
+                    language=lang,
+                )
+            else:
+                if (
+                    include_neighbors
+                    and self.state.mode != "netease_mirror"
+                    and items
+                    and 0 <= self.state.album_index < len(items)
+                ):
+                    p_idx, n_idx = _neighbor_album_indices(self.state.album_index, len(items))
+                    prev_albums = [items[i] for i in p_idx]
+                    next_albums = [items[i] for i in n_idx]
+                base_model = RenderModel(
+                    shelf_label=shelf_label,
+                    mode_label="",
+                    album_name=self.state.album_name or ("私人唱片架" if lang == "zh" else "PaperCrate"),
+                    track_title=self.state.track_title or self.state.album_name or ("就绪" if lang == "zh" else "Ready"),
+                    artist=self.state.artist or ("网易云音乐" if lang == "zh" else "NetEase Cloud Music"),
+                    playing=self.state.playing,
+                    album_index=self.state.album_index,
+                    album_count=max(1, self.state.album_count),
+                    track_index=self.state.track_index,
+                    track_count=self.state.track_count,
+                    publish_time=self.state.publish_time,
+                    battery_pct=batt_pct,
+                    ext_power=ext_pwr,
+                    cover_bytes=self._current_cover,
+                    language=lang,
+                )
 
-            return RenderModel(
-                shelf_label=shelf_label,
-                mode_label="",
-                album_name=self.state.album_name or ("私人唱片架" if lang == "zh" else "PaperCrate"),
-                track_title=self.state.track_title or self.state.album_name or ("就绪" if lang == "zh" else "Ready"),
-                artist=self.state.artist or ("网易云音乐" if lang == "zh" else "NetEase Cloud Music"),
-                playing=self.state.playing,
-                album_index=self.state.album_index,
-                album_count=max(1, self.state.album_count),
-                track_index=self.state.track_index,
-                track_count=self.state.track_count,
-                publish_time=self.state.publish_time,
-                battery_pct=batt_pct,
-                ext_power=ext_pwr,
-                cover_bytes=self._current_cover,
-                language=lang,
-            )
+        if center_album is not None:
+            fetched = self._fetch_covers_for_albums([center_album, *prev_albums, *next_albums])
+            base_model.cover_bytes = fetched[0]
+            n_prev = len(prev_albums)
+            base_model.prev_covers = fetched[1 : 1 + n_prev]
+            base_model.next_covers = fetched[1 + n_prev :]
+        elif prev_albums or next_albums:
+            fetched = self._fetch_covers_for_albums([*prev_albums, *next_albums])
+            n_prev = len(prev_albums)
+            base_model.prev_covers = fetched[:n_prev]
+            base_model.next_covers = fetched[n_prev:]
+
+        return base_model
 
     def get_capabilities(self) -> dict[str, Any]:
         return {
@@ -818,13 +883,17 @@ class PaperCrateController:
         profile: str = DEFAULT_PROFILE,
         shelf_ver: int | None = None,
     ) -> tuple[bytes, str, int]:
-        validate_profile_format(profile, fmt)
+        prof = validate_profile_format(profile, fmt)
         with self._lock:
             if shelf_ver is not None and shelf_ver != self.state.shelf_ver:
                 raise StaleShelfError()
-            model = self.build_render_model(shelf_kind=shelf_kind, index=index)
             frame_ver = self.state.frame_ver
-        payload = render_bsp_payload(model, orient=orient, fmt=fmt, profile=profile)
+        model = self.build_render_model(
+            shelf_kind=shelf_kind,
+            index=index,
+            include_neighbors=(orient == "portrait" and prof.profile_id == DEFAULT_PROFILE),
+        )
+        payload = render_bsp_payload(model, orient=orient, fmt=fmt, profile=prof.profile_id)
         return payload, self._hash_bytes(payload), frame_ver
 
     def render_preview_png(
@@ -836,8 +905,10 @@ class PaperCrateController:
         prof = get_display_profile(profile)
         effective_fmt = fmt or prof.default_fmt
         validate_profile_format(profile, effective_fmt)
-        model = self.build_render_model()
-        img = render_card_image(model, orient=orient, fmt=effective_fmt, profile=profile)
+        model = self.build_render_model(
+            include_neighbors=(orient == "portrait" and prof.profile_id == DEFAULT_PROFILE),
+        )
+        img = render_card_image(model, orient=orient, fmt=effective_fmt, profile=prof.profile_id)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue()

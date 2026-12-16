@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from papercrate.album_player import TrackItem
 from papercrate.app import create_app
-from papercrate.controller import AlbumEntry, PaperCrateController
+from papercrate.controller import AlbumEntry, PaperCrateController, _neighbor_album_indices
 from papercrate.epd_renderer import (
     DEFAULT_PROFILE,
     GRAY4_BYTES,
@@ -95,7 +95,13 @@ def _make_client(tmp_path: Path):
     cookie_file.write_text('{"cookie": "MUSIC_U=test"}', encoding="utf-8")
     mirror = FakeMirror()
     player = FakePlayer()
-    ctrl = PaperCrateController(ncm=FakeNcm(), mirror=mirror, player=player, cookie_file=cookie_file)
+    ctrl = PaperCrateController(
+        ncm=FakeNcm(),
+        mirror=mirror,
+        player=player,
+        cookie_file=cookie_file,
+        cover_cache_dir=tmp_path / "covers",
+    )
     ctrl.refresh_shelves()
     app = create_app(controller=ctrl, enable_background=False)
     return TestClient(app), ctrl, mirror, player
@@ -367,3 +373,62 @@ def test_language_switching_persistence_and_console(tmp_path):
     assert "selLang" in r_html.text
     assert "Rotate Preview" in r_html.text
     assert "横屏/竖屏预览" in r_html.text
+
+
+def test_coverflow_neighbor_indices_and_portrait_endpoints(tmp_path):
+    assert _neighbor_album_indices(0, 1) == ([], [])
+    assert _neighbor_album_indices(0, 2) == ([], [1])
+    assert _neighbor_album_indices(1, 2) == ([0], [])
+    assert _neighbor_album_indices(0, 3) == ([2], [1])
+    assert _neighbor_album_indices(2, 4) == ([1], [3])
+    assert _neighbor_album_indices(0, 5) == ([4, 3], [1, 2])
+    assert _neighbor_album_indices(3, 5) == ([2, 1], [4, 0])
+
+    client, ctrl, mirror, _ = _make_client(tmp_path)
+
+    # Seed 5 albums with distinct pre-cached covers so no network calls occur
+    albums = [
+        AlbumEntry(id=f"alb{i}", name=f"Album {i}", artist="Artist", pic_url="", track_count=5)
+        for i in range(5)
+    ]
+    for i, a in enumerate(albums):
+        p = ctrl.cover_cache_dir / f"album_{a.id}.jpg"
+        from PIL import Image as PilImage, ImageDraw as PilDraw
+        import io as pyio
+        buf = pyio.BytesIO()
+        im = PilImage.new("L", (128, 128), i * 50)
+        PilDraw.Draw(im).line([(0, 0), (127, 127)], fill=255 - i * 40, width=7)
+        im.save(buf, format="PNG")
+        assert len(buf.getvalue()) > 256
+        p.write_bytes(buf.getvalue())
+
+    with ctrl._lock:
+        ctrl.shelves["crate"] = albums
+        ctrl.state.album_count = 5
+        ctrl.state.album_index = 2
+        ctrl.state.album_id = "alb2"
+
+    rm = ctrl.build_render_model(shelf_kind="crate", index=2, include_neighbors=True)
+    assert len(rm.prev_covers) == 2 and len(rm.next_covers) == 2
+    assert rm.prev_covers[0] == (ctrl.cover_cache_dir / "album_alb1.jpg").read_bytes()
+    assert rm.prev_covers[1] == (ctrl.cover_cache_dir / "album_alb0.jpg").read_bytes()
+    assert rm.next_covers[0] == (ctrl.cover_cache_dir / "album_alb3.jpg").read_bytes()
+    assert rm.next_covers[1] == (ctrl.cover_cache_dir / "album_alb4.jpg").read_bytes()
+
+    # netease_mirror mode leaves neighbor wings empty
+    with ctrl._lock:
+        ctrl.state.mode = "netease_mirror"
+    rm_mirror = ctrl.build_render_model(include_neighbors=True)
+    assert rm_mirror.prev_covers == ()
+    assert rm_mirror.next_covers == ()
+
+    with ctrl._lock:
+        ctrl.state.mode = "album_player"
+
+    r_mono = client.get("/api/shelf/crate/0/frame?orient=portrait&fmt=mono")
+    assert r_mono.status_code == 200
+    assert len(r_mono.content) == MONO_BYTES
+
+    r_gray4 = client.get("/api/frame/current?orient=portrait&fmt=gray4")
+    assert r_gray4.status_code == 200
+    assert len(r_gray4.content) == GRAY4_BYTES

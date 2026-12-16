@@ -546,6 +546,8 @@ class RenderModel:
     ext_power: bool = False
     cover_bytes: bytes | None = None
     language: str = "zh"
+    prev_covers: tuple[bytes | None, ...] = ()
+    next_covers: tuple[bytes | None, ...] = ()
 
 
 def _build_cover_tile(
@@ -1077,6 +1079,311 @@ def _paste_jewelcase_cover(
         draw.rectangle([art_x, art_y, art_x + spec.art_sz - 1, art_y + spec.art_sz - 1], outline=keyline_col, width=1)
 
 
+_COVERFLOW_STAGE_Y0 = 52
+_COVERFLOW_STAGE_W = 480
+_COVERFLOW_STAGE_H = 448
+
+
+def _solve_linear_8x8(matrix: list[list[float]], rhs: list[float]) -> list[float]:
+    n = 8
+    aug = [row[:] + [rhs[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(aug[r][col]))
+        if abs(aug[pivot][col]) < 1e-12:
+            raise ValueError("Singular perspective transform matrix")
+        if pivot != col:
+            aug[col], aug[pivot] = aug[pivot], aug[col]
+        piv_val = aug[col][col]
+        for j in range(col, n + 1):
+            aug[col][j] /= piv_val
+        for r in range(n):
+            if r == col or aug[r][col] == 0.0:
+                continue
+            factor = aug[r][col]
+            for j in range(col, n + 1):
+                aug[r][j] -= factor * aug[col][j]
+    return [aug[i][n] for i in range(n)]
+
+
+def _find_perspective_coeffs(
+    dst_pts: list[tuple[float, float]],
+    src_pts: list[tuple[float, float]],
+) -> tuple[float, ...]:
+    """Compute Pillow PERSPECTIVE coefficients mapping output (x, y) to input (u, v)."""
+    matrix: list[list[float]] = []
+    rhs: list[float] = []
+    for (x, y), (u, v) in zip(dst_pts, src_pts):
+        matrix.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y])
+        rhs.append(u)
+        matrix.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y])
+        rhs.append(v)
+    return tuple(_solve_linear_8x8(matrix, rhs))
+
+
+def _prep_coverflow_art(cover_bytes: bytes | None, size: int, fmt: str) -> Image.Image:
+    """Prepare 8-bit grayscale square cover artwork (or vinyl placeholder) for Cover Flow."""
+    if cover_bytes:
+        try:
+            src = Image.open(io.BytesIO(cover_bytes)).convert("L")
+            sq = ImageOps.fit(src, (size, size), method=Image.Resampling.LANCZOS)
+            sq = ImageOps.autocontrast(sq, cutoff=1)
+            sq = ImageEnhance.Contrast(sq).enhance(1.20)
+            sq = ImageEnhance.Sharpness(sq).enhance(1.30)
+            return sq
+        except Exception:
+            pass
+
+    tile = Image.new("L", (size, size), 255)
+    d = ImageDraw.Draw(tile)
+    bg_gray = 175 if fmt == "gray4" else 220
+    d.rectangle([0, 0, size - 1, size - 1], fill=bg_gray)
+    cx, cy = size // 2, size // 2
+    r_outer = int(size * 0.34)
+    r_groove = int(size * 0.24)
+    r_label = int(size * 0.13)
+    r_hole = max(6, int(size * 0.032))
+    d.ellipse([cx - r_outer, cy - r_outer, cx + r_outer, cy + r_outer], fill=0)
+    d.ellipse([cx - r_groove, cy - r_groove, cx + r_groove, cy + r_groove], outline=85 if fmt == "gray4" else 140, width=1)
+    d.ellipse([cx - r_label, cy - r_label, cx + r_label, cy + r_label], fill=bg_gray)
+    d.ellipse([cx - r_hole, cy - r_hole, cx + r_hole, cy + r_hole], fill=255 if fmt != "mono" else 0)
+    return tile
+
+
+def _pad_edge_clamp(img: Image.Image, pad: int = 2) -> Image.Image:
+    """Pad an L-mode image by clamping border pixels to prevent dark warp halos."""
+    w, h = img.size
+    out = Image.new("L", (w + 2 * pad, h + 2 * pad), 255)
+    out.paste(img, (pad, pad))
+    top_row = img.crop((0, 0, w, 1))
+    bot_row = img.crop((0, h - 1, w, h))
+    for i in range(pad):
+        out.paste(top_row, (pad, i))
+        out.paste(bot_row, (pad, pad + h + i))
+    left_col = out.crop((pad, 0, pad + 1, h + 2 * pad))
+    right_col = out.crop((pad + w - 1, 0, pad + w, h + 2 * pad))
+    for i in range(pad):
+        out.paste(left_col, (i, 0))
+        out.paste(right_col, (pad + w + i, 0))
+    return out
+
+
+def _apply_horizontal_white_fade(img_l: Image.Image, left_fade: float, right_fade: float) -> Image.Image:
+    """Linearly fade columns toward white (255) across width to convey 2.5D depth."""
+    w, h = img_l.size
+    if left_fade <= 0.0 and right_fade <= 0.0:
+        return img_l
+    ramp_bytes = bytes(
+        int(round(255.0 * max(0.0, min(1.0, left_fade + (right_fade - left_fade) * (x / max(1, w - 1))))))
+        for x in range(w)
+    )
+    mask = Image.frombytes("L", (w, 1), ramp_bytes).resize((w, h), Image.Resampling.NEAREST)
+    white = Image.new("L", (w, h), 255)
+    return Image.composite(white, img_l, mask)
+
+
+def _make_reflection_strip(
+    art_l: Image.Image,
+    frac: float = 0.375,
+    start_alpha: float = 0.44,
+    power: float = 2.2,
+) -> Image.Image:
+    """Create a vertically mirrored floor reflection strip fading smoothly to white."""
+    w, h = art_l.size
+    ref_h = max(1, int(round(h * frac)))
+    flipped = art_l.crop((0, h - ref_h, w, h)).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    alpha_col = bytes(
+        int(round(255.0 * max(0.0, min(1.0, start_alpha * ((1.0 - (y / max(1, ref_h - 1))) ** power)))))
+        for y in range(ref_h)
+    )
+    alpha_mask = Image.frombytes("L", (1, ref_h), alpha_col).resize((w, ref_h), Image.Resampling.NEAREST)
+    white = Image.new("L", (w, ref_h), 255)
+    return Image.composite(flipped, white, alpha_mask)
+
+
+def _warp_quad_into_bbox(
+    src_l: Image.Image,
+    quad: list[tuple[float, float]],
+    stage_size: tuple[int, int],
+) -> tuple[Image.Image, Image.Image, tuple[int, int]] | None:
+    """Perspective-warp src_l into quad within stage_size, returning (warped, mask, (bx0, by0))."""
+    stage_w, stage_h = stage_size
+    bx0 = max(0, int(math.floor(min(p[0] for p in quad))))
+    by0 = max(0, int(math.floor(min(p[1] for p in quad))))
+    bx1 = min(stage_w, int(math.ceil(max(p[0] for p in quad))))
+    by1 = min(stage_h, int(math.ceil(max(p[1] for p in quad))))
+    bw, bh = bx1 - bx0, by1 - by0
+    if bw <= 0 or bh <= 0:
+        return None
+
+    pad = 2
+    sw, sh = src_l.size
+    padded = _pad_edge_clamp(src_l, pad=pad)
+    local_quad = [(px - bx0, py - by0) for px, py in quad]
+    src_pts = [
+        (float(pad), float(pad)),
+        (float(pad + sw), float(pad)),
+        (float(pad + sw), float(pad + sh)),
+        (float(pad), float(pad + sh)),
+    ]
+    coeffs = _find_perspective_coeffs(local_quad, src_pts)
+    warped = padded.transform(
+        (bw, bh),
+        Image.Transform.PERSPECTIVE,
+        coeffs,
+        resample=Image.Resampling.BICUBIC,
+        fillcolor=255,
+    )
+
+    mask_2x = Image.new("L", (bw * 2, bh * 2), 0)
+    ImageDraw.Draw(mask_2x).polygon([(px * 2.0, py * 2.0) for px, py in local_quad], fill=255)
+    mask = mask_2x.resize((bw, bh), Image.Resampling.BILINEAR)
+    return warped, mask, (bx0, by0)
+
+
+def _apply_overlap_cast_shadow(
+    warped_l: Image.Image,
+    bx0: int,
+    shadow_edge_x: int,
+    shadow_side: str,
+    shadow_w: int = 12,
+    min_factor: float = 0.58,
+) -> Image.Image:
+    """Darken the strip of a recessed wing adjacent to an overlapping foreground sleeve."""
+    bw, bh = warped_l.size
+    factors = [1.0] * bw
+    has_shadow = False
+    for lx in range(bw):
+        sx = bx0 + lx
+        if shadow_side == "right" and shadow_edge_x - shadow_w <= sx < shadow_edge_x:
+            t = (sx - (shadow_edge_x - shadow_w)) / float(shadow_w)
+            factors[lx] = 1.0 - (1.0 - min_factor) * (t ** 1.6)
+            has_shadow = True
+        elif shadow_side == "left" and shadow_edge_x <= sx < shadow_edge_x + shadow_w:
+            t = 1.0 - (sx - shadow_edge_x) / float(shadow_w)
+            factors[lx] = 1.0 - (1.0 - min_factor) * (t ** 1.6)
+            has_shadow = True
+    if not has_shadow:
+        return warped_l
+
+    alpha_row = bytes(int(round(255.0 * (1.0 - f))) for f in factors)
+    mask = Image.frombytes("L", (bw, 1), alpha_row).resize((bw, bh), Image.Resampling.NEAREST)
+    black = Image.new("L", (bw, bh), 0)
+    return Image.composite(black, warped_l, mask)
+
+
+def _quantize_cover_l(img_l: Image.Image, fmt: str) -> Image.Image:
+    """Floyd-Steinberg quantize photographic cover artwork to target e-ink levels."""
+    if fmt == "mono":
+        return img_l.convert("1", dither=Image.Dither.FLOYDSTEINBERG).convert("L")
+    if fmt == "gray16":
+        q = img_l.convert("RGB").quantize(palette=_GRAY16_PALETTE, dither=Image.Dither.FLOYDSTEINBERG).convert("L")
+        return _quantize_gray16_l(q)
+    q = img_l.convert("RGB").quantize(palette=_GRAY4_PALETTE, dither=Image.Dither.FLOYDSTEINBERG).convert("L")
+    return _quantize_gray4_l(q)
+
+
+def _paste_sticky_coverflow_stage(
+    canvas: Image.Image,
+    model: RenderModel,
+    fmt: str,
+) -> None:
+    """Composite the 2.5D iPod Classic Cover Flow bookshelf stage onto Sticky portrait canvas."""
+    sw, sh = _COVERFLOW_STAGE_W, _COVERFLOW_STAGE_H
+    backdrop_l = Image.new("L", (sw, sh), 255)
+
+    # Wing slot specifications in stage-local coordinates (stage sits at y=52..500).
+    wing_specs: list[tuple[bytes | None, dict[str, object]]] = []
+    if len(model.prev_covers) >= 2:
+        wing_specs.append((model.prev_covers[1], {
+            "cover_quad": [(-36.0, 64.0), (50.0, 88.0), (50.0, 248.0), (-36.0, 272.0)],
+            "refl_quad": [(-36.0, 275.0), (50.0, 251.0), (50.0, 309.0), (-36.0, 353.0)],
+            "left_fade": 0.26, "right_fade": 0.48, "refl_alpha": 0.18,
+            "shadow_edge_x": 26, "shadow_side": "right",
+            "outline_g4": 170,
+        }))
+    if len(model.next_covers) >= 2:
+        wing_specs.append((model.next_covers[1], {
+            "cover_quad": [(430.0, 88.0), (516.0, 64.0), (516.0, 272.0), (430.0, 248.0)],
+            "refl_quad": [(430.0, 251.0), (516.0, 275.0), (516.0, 353.0), (430.0, 309.0)],
+            "left_fade": 0.48, "right_fade": 0.26, "refl_alpha": 0.18,
+            "shadow_edge_x": 454, "shadow_side": "left",
+            "outline_g4": 170,
+        }))
+    if len(model.prev_covers) >= 1:
+        wing_specs.append((model.prev_covers[0], {
+            "cover_quad": [(26.0, 52.0), (132.0, 78.0), (132.0, 258.0), (26.0, 284.0)],
+            "refl_quad": [(26.0, 287.0), (132.0, 261.0), (132.0, 327.0), (26.0, 373.0)],
+            "left_fade": 0.08, "right_fade": 0.28, "refl_alpha": 0.30,
+            "shadow_edge_x": 112, "shadow_side": "right",
+            "outline_g4": 85,
+        }))
+    if len(model.next_covers) >= 1:
+        wing_specs.append((model.next_covers[0], {
+            "cover_quad": [(348.0, 78.0), (454.0, 52.0), (454.0, 284.0), (348.0, 258.0)],
+            "refl_quad": [(348.0, 261.0), (454.0, 287.0), (454.0, 373.0), (348.0, 327.0)],
+            "left_fade": 0.28, "right_fade": 0.08, "refl_alpha": 0.30,
+            "shadow_edge_x": 368, "shadow_side": "left",
+            "outline_g4": 85,
+        }))
+
+    # 1. Prepare cover artworks and paint mirrored floor reflections onto smooth backdrop_l.
+    prepared_wings: list[tuple[Image.Image, dict[str, object]]] = []
+    for cover_bytes, cfg in wing_specs:
+        art_l = _prep_coverflow_art(cover_bytes, 224, fmt)
+        prepared_wings.append((art_l, cfg))
+        refl_strip = _make_reflection_strip(art_l, frac=0.375, start_alpha=float(cfg["refl_alpha"]), power=2.2)
+        refl_faded = _apply_horizontal_white_fade(
+            refl_strip, float(cfg["left_fade"]) * 0.5, float(cfg["right_fade"]) * 0.5
+        )
+        warped_refl = _warp_quad_into_bbox(refl_faded, cfg["refl_quad"], (sw, sh))  # type: ignore[arg-type]
+        if warped_refl is not None:
+            r_img, r_mask, r_pos = warped_refl
+            backdrop_l.paste(r_img, r_pos, r_mask)
+
+    art0_l = _prep_coverflow_art(model.cover_bytes, 256, fmt)
+    refl0 = _make_reflection_strip(art0_l, frac=0.375, start_alpha=0.44, power=2.2)
+    backdrop_l.paste(refl0, (112, 299))
+
+    # Ground contact shadow beneath center sleeve (y=348..351 in canvas -> sy=296..299)
+    bdraw = ImageDraw.Draw(backdrop_l)
+    for dy, val in enumerate((120, 175, 220, 242)):
+        bdraw.line([(112, 296 + dy), (367, 296 + dy)], fill=val, width=1)
+
+    # 2. Quantize reflections & shadows with ordered Bayer4 (clean fades, zero worm artifacts).
+    stage = _bayer4_quantize_stage(backdrop_l, fmt)
+    sdraw = ImageDraw.Draw(stage)
+    if fmt == "gray4":
+        sdraw.line([(24, 284), (456, 284)], fill=170, width=1)
+
+    # 3. Composite perspective-tilted wing covers in back-to-front painter's order.
+    for art_l, cfg in prepared_wings:
+        faded = _apply_horizontal_white_fade(art_l, float(cfg["left_fade"]), float(cfg["right_fade"]))
+        warped = _warp_quad_into_bbox(faded, cfg["cover_quad"], (sw, sh))  # type: ignore[arg-type]
+        if warped is None:
+            continue
+        w_img, w_mask, (bx0, by0) = warped
+        w_shadowed = _apply_overlap_cast_shadow(
+            w_img,
+            bx0=bx0,
+            shadow_edge_x=int(cfg["shadow_edge_x"]),  # type: ignore[arg-type]
+            shadow_side=str(cfg["shadow_side"]),
+        )
+        w_quant = _quantize_cover_l(w_shadowed, fmt)
+        hard_mask = w_mask.point(lambda v: 255 if v >= 128 else 0, mode="L")
+        stage.paste(w_quant, (bx0, by0), hard_mask)
+        outline_col = int(cfg["outline_g4"]) if fmt == "gray4" else 0
+        sdraw.polygon(cfg["cover_quad"], outline=outline_col, width=1)  # type: ignore[arg-type]
+
+    # 4. Paste front-and-center hero sleeve (256x256 at x=112..368, sy=40..296) with crisp frame.
+    center_quant = _quantize_cover_l(art0_l, fmt)
+    stage.paste(center_quant, (112, 40))
+    sdraw.rectangle([112, 40, 367, 295], outline=0, width=1)
+    if fmt == "gray4" and _cover_needs_inner_keyline(model.cover_bytes, 256, fmt):
+        sdraw.rectangle([113, 41, 366, 294], outline=170, width=1)
+
+    canvas.paste(stage, (0, _COVERFLOW_STAGE_Y0))
+
+
 def _format_portrait_meta_line(ym_display: str, track_count: int, lang: str) -> str:
     parts: list[str] = []
     if lang == "en":
@@ -1160,41 +1467,53 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
     else:
         tx, tw = 24, 432
         rx = tx + tw  # 456
+        meta_w = 424
+        cx = w // 2  # 240
 
+        f_header_zh = _load_font(16, bold=True)
+        f_meta_cf = _load_font(17, bold=False)
+
+        # Minimal top header (y=18..46)
         if lang == "zh":
+            _draw_cjk_aligned_centered_y(ui_draw, tx, 18, 28, "私人唱片架", f_header_zh, fill=0)
             album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
             shelf_idx_txt = f"第 {album_number} / {max(1, model.album_count):02d} 张"
-            _draw_cjk_aligned_text(ui_draw, tx, 497, shelf_idx_txt, f_idx_zh, fill=0)
+            idx_w = int(round(_measure_cjk_aligned_text(ui_draw, shelf_idx_txt, f_idx_zh)))
+            _draw_cjk_aligned_centered_y(ui_draw, rx - idx_w, 18, 28, shelf_idx_txt, f_idx_zh, fill=0)
         else:
+            _draw_text_centered_y(ui_draw, tx, 18, 28, "COVER FLOW", f_mono_top, fill=0)
             album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
-            shelf_idx_txt = f"NO. {album_number} / {max(1, model.album_count):02d}"
-            ui_draw.text((tx, 497), shelf_idx_txt, fill=0, font=f_mono_b)
+            shelf_idx_txt = f"{album_number} / {max(1, model.album_count):02d}"
+            idx_w = int(round(ui_draw.textlength(shelf_idx_txt, font=f_mono_top)))
+            _draw_text_centered_y(ui_draw, rx - idx_w, 18, 28, shelf_idx_txt, f_mono_top, fill=0)
 
-        ym_short, ym_display = _format_publish_time(model.publish_time, language=lang)
-        if ym_short:
-            _draw_text_right(ui_draw, rx, 497, ym_short, f_mono_b, fill=0)
-
+        # Classic Cover Flow centered album typography (y=512..668)
         album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
-        lines, f_album = _wrap_title(ui_draw, album_src, tw, size_large=34, size_small=24, max_lines=2)
-        line_h = 42 if len(lines) == 1 and f_album.size >= 32 else 32
-        ty = 556
+        lines, f_album = _wrap_title(ui_draw, album_src, meta_w, size_large=32, size_small=24, max_lines=2)
+        line_h = 40 if len(lines) == 1 and f_album.size >= 30 else 32
+        ty = 512
         for ln in lines:
-            ui_draw.text((tx, ty), ln, fill=0, font=f_album)
+            lw = int(round(ui_draw.textlength(ln, font=f_album)))
+            ui_draw.text((cx - lw // 2, ty), ln, fill=0, font=f_album)
             ty += line_h
 
-        artist_str = _truncate_text(ui_draw, model.artist, f_artist, tw)
+        artist_str = _truncate_text(ui_draw, model.artist, f_artist, meta_w)
         if artist_str:
-            ui_draw.text((tx, ty + 8), artist_str, fill=0, font=f_artist)
+            aw = int(round(ui_draw.textlength(artist_str, font=f_artist)))
+            ui_draw.text((cx - aw // 2, ty + 8), artist_str, fill=0, font=f_artist)
             ty += 38
 
+        _, ym_display = _format_publish_time(model.publish_time, language=lang)
         meta_raw = _format_portrait_meta_line(ym_display, model.track_count, lang)
         if meta_raw:
             if lang == "zh":
-                meta_str = _truncate_cjk_aligned_text(ui_draw, meta_raw, f_meta, tw)
-                _draw_cjk_aligned_text(ui_draw, tx, ty + 10, meta_str, f_meta, fill=0)
+                meta_str = _truncate_cjk_aligned_text(ui_draw, meta_raw, f_meta_cf, meta_w)
+                mw = int(round(_measure_cjk_aligned_text(ui_draw, meta_str, f_meta_cf)))
+                _draw_cjk_aligned_text(ui_draw, cx - mw // 2, ty + 12, meta_str, f_meta_cf, fill=0)
             else:
-                meta_str = _truncate_text(ui_draw, meta_raw, f_meta, tw)
-                ui_draw.text((tx, ty + 10), meta_str, fill=0, font=f_meta)
+                meta_str = _truncate_text(ui_draw, meta_raw, f_meta_cf, meta_w)
+                mw = int(round(ui_draw.textlength(meta_str, font=f_meta_cf)))
+                ui_draw.text((cx - mw // 2, ty + 12), meta_str, fill=0, font=f_meta_cf)
 
         inv_draw.rectangle([0, 752, w - 1, h - 1], fill=0)
         if lang == "zh":
@@ -1213,7 +1532,10 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
         if fmt == "gray16"
         else _finalize_canvas(ui_layer, inv_layer, inv_rects)
     )
-    _paste_jewelcase_cover(canvas, model, DEFAULT_PROFILE, orient, fmt)
+    if orient == "landscape":
+        _paste_jewelcase_cover(canvas, model, DEFAULT_PROFILE, orient, fmt)
+    else:
+        _paste_sticky_coverflow_stage(canvas, model, fmt)
     draw = ImageDraw.Draw(canvas)
 
     if orient == "landscape":
@@ -1222,7 +1544,30 @@ def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Imag
             draw.line([(tx, 388), (rx - 1, 388)], fill=light_gray, width=1)
             _draw_track_ticks(draw, tx, 404, tw, model.track_index, model.track_count, light_gray)
     else:
-        draw.line([(tx, 528), (rx - 1, 528)], fill=light_gray, width=1)
+        if model.album_count > 1:
+            # Minimalist Cover Flow shelf scrubber (y=696..704, x=104..376)
+            track_x0, track_y0, track_w, track_h = 104, 696, 272, 8
+            track_fill = 170 if fmt == "gray4" else 255
+            track_outline = 85 if fmt == "gray4" else 0
+            draw.rounded_rectangle(
+                [track_x0, track_y0, track_x0 + track_w - 1, track_y0 + track_h - 1],
+                radius=4,
+                fill=track_fill,
+                outline=track_outline,
+                width=1,
+            )
+            total = model.album_count
+            idx = max(0, min(total - 1, model.album_index)) if model.album_index >= 0 else 0
+            thumb_w = max(32, min(96, track_w // total))
+            thumb_x = track_x0 + int(round((track_w - thumb_w) * (idx / (total - 1))))
+            draw.rounded_rectangle(
+                [thumb_x, track_y0, thumb_x + thumb_w - 1, track_y0 + track_h - 1],
+                radius=4,
+                fill=0,
+            )
+            chev_col = 85 if fmt == "gray4" else 0
+            draw.line([(85, 694), (79, 700), (85, 706)], fill=chev_col, width=2)
+            draw.line([(395, 694), (401, 700), (395, 706)], fill=chev_col, width=2)
 
     return _quantize_gray4_l(canvas) if fmt == "gray4" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
@@ -1413,6 +1758,15 @@ def _model_cache_key(
         h.update(b"\x00")
     if model.cover_bytes:
         h.update(hashlib.sha1(model.cover_bytes).digest())
+    for tag, slot_list in ((b"P", model.prev_covers), (b"N", model.next_covers)):
+        h.update(tag)
+        h.update(len(slot_list).to_bytes(2, "big"))
+        for item in slot_list:
+            if item:
+                h.update(b"1")
+                h.update(hashlib.sha1(item).digest())
+            else:
+                h.update(b"0")
     return h.hexdigest()
 
 

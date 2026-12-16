@@ -238,6 +238,17 @@ esp_err_t bridge_client_send_cmd(const sticky_wifi_cfg_t *cfg,
     return ESP_OK;
 }
 
+esp_err_t bridge_client_fetch_current_mono(const sticky_wifi_cfg_t *cfg,
+                                           bool landscape,
+                                           uint8_t *dst_48k)
+{
+    char path[96];
+    snprintf(path, sizeof(path), "/api/frame/current?fmt=mono&orient=%s",
+             landscape ? "landscape" : "portrait");
+    return http_perform(cfg, path, NULL, 5000,
+                        dst_48k, BSP_EPD_FRAME_BYTES, BSP_EPD_FRAME_BYTES, false);
+}
+
 esp_err_t bridge_client_fetch_current_gray4(const sticky_wifi_cfg_t *cfg,
                                             bool landscape,
                                             uint8_t *dst_96k)
