@@ -391,6 +391,23 @@ esp_err_t bsp_epd_update(const uint8_t *frame, const uint8_t *prev, bool full)
     return ret;
 }
 
+esp_err_t bsp_epd_update_fast_seeded(const uint8_t *frame, const uint8_t *prev)
+{
+    if (!frame || !prev) return ESP_ERR_INVALID_ARG;
+    if (atomic_flag_test_and_set(&s_busy)) return ESP_ERR_INVALID_STATE;
+    if (!s_ready) {
+        atomic_flag_clear(&s_busy);
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Leave s_partial_prepared=false so epd_update hardware-resets 0x1A temp
+     * left by gray4 while still issuing a zero-flash 0xFF fast diff. */
+    s_full_needed = false;
+    s_partial_prepared = false;
+    esp_err_t ret = epd_update(frame, prev, false);
+    atomic_flag_clear(&s_busy);
+    return ret;
+}
+
 esp_err_t bsp_epd_update_gray4(const uint8_t *frame)
 {
     if (atomic_flag_test_and_set(&s_busy)) return ESP_ERR_INVALID_STATE;

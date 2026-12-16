@@ -4,6 +4,7 @@ idf_component_register(
         "core/posture_fsm.c"
         "core/mini_json.c"
         "core/power_policy.c"
+        "core/epd_refresh_policy.c"
         "drivers/sticky_power.c"
         "drivers/sticky_i2c1.c"
         "drivers/sticky_touch.c"

@@ -4,12 +4,14 @@
 #include <string.h>
 
 #include "bsp_epd.h"
+#include "core/epd_refresh_policy.h"
 #include "esp_heap_caps.h"
 
 static uint8_t *s_gray4;
 static uint8_t *s_mono_curr;
 static uint8_t *s_mono_prev;
 static bool s_has_prev;
+static bool s_panel_is_gray4;
 
 /* Compact 5x7 ASCII font (0x20..0x5F, lowercase mapped to uppercase). */
 static const uint8_t s_font5x7[][5] = {
@@ -95,6 +97,7 @@ esp_err_t epd_canvas_init(void)
     memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
     memset(s_mono_prev, 0xFF, BSP_EPD_FRAME_BYTES);
     s_has_prev = false;
+    s_panel_is_gray4 = false;
     return ESP_OK;
 }
 
@@ -402,21 +405,59 @@ void epd_canvas_overlay_offline(bool landscape)
     }
 }
 
-esp_err_t epd_canvas_present_fast(void)
+bool epd_canvas_is_panel_gray4(void)
 {
-    esp_err_t err = bsp_epd_update(s_mono_curr, s_has_prev ? s_mono_prev : NULL, !s_has_prev);
+    return s_panel_is_gray4;
+}
+
+bool epd_canvas_mono_equals_displayed(const uint8_t *mono_48k)
+{
+    if (!mono_48k || !s_has_prev || s_panel_is_gray4 || !s_mono_prev) {
+        return false;
+    }
+    return memcmp(s_mono_prev, mono_48k, BSP_EPD_FRAME_BYTES) == 0;
+}
+
+static esp_err_t epd_canvas_present_mono_curr(bool full)
+{
+    if (!full && s_has_prev && !s_panel_is_gray4 &&
+        memcmp(s_mono_prev, s_mono_curr, BSP_EPD_FRAME_BYTES) == 0) {
+        return ESP_OK;
+    }
+
+    esp_err_t err;
+    if (!full && s_panel_is_gray4) {
+        epd_seed_prev_from_gray4(s_gray4, s_mono_curr, s_mono_prev, BSP_EPD_FRAME_BYTES);
+        err = bsp_epd_update_fast_seeded(s_mono_curr, s_mono_prev);
+    } else {
+        err = bsp_epd_update(s_mono_curr, (full || !s_has_prev) ? NULL : s_mono_prev, full || !s_has_prev);
+    }
     if (err == ESP_OK) {
         memcpy(s_mono_prev, s_mono_curr, BSP_EPD_FRAME_BYTES);
         s_has_prev = true;
+        s_panel_is_gray4 = false;
+    } else {
+        s_has_prev = false;
+        s_panel_is_gray4 = false;
     }
     return err;
+}
+
+esp_err_t epd_canvas_present_fast(void)
+{
+    return epd_canvas_present_mono_curr(false);
 }
 
 esp_err_t epd_canvas_present_gray4(void)
 {
     esp_err_t err = bsp_epd_update_gray4(s_gray4);
-    /* gray4 invalidates previous mono comparison frame per bsp_epd.h */
-    s_has_prev = false;
+    if (err == ESP_OK) {
+        s_panel_is_gray4 = true;
+        s_has_prev = true;
+    } else {
+        s_panel_is_gray4 = false;
+        s_has_prev = false;
+    }
     return err;
 }
 
@@ -424,20 +465,22 @@ esp_err_t epd_canvas_blit_raw_mono(const uint8_t *mono_48k, bool full)
 {
     if (!mono_48k) return ESP_ERR_INVALID_ARG;
     memcpy(s_mono_curr, mono_48k, BSP_EPD_FRAME_BYTES);
-    esp_err_t err = bsp_epd_update(s_mono_curr, (full || !s_has_prev) ? NULL : s_mono_prev, full || !s_has_prev);
-    if (err == ESP_OK) {
-        memcpy(s_mono_prev, s_mono_curr, BSP_EPD_FRAME_BYTES);
-        s_has_prev = true;
-    }
-    return err;
+    return epd_canvas_present_mono_curr(full);
 }
 
 esp_err_t epd_canvas_blit_raw_gray4(const uint8_t *gray4_96k)
 {
     if (!gray4_96k) return ESP_ERR_INVALID_ARG;
     memcpy(s_gray4, gray4_96k, BSP_EPD_GRAY4_FRAME_BYTES);
-    s_has_prev = false;
-    return bsp_epd_update_gray4(s_gray4);
+    esp_err_t err = bsp_epd_update_gray4(s_gray4);
+    if (err == ESP_OK) {
+        s_panel_is_gray4 = true;
+        s_has_prev = true;
+    } else {
+        s_panel_is_gray4 = false;
+        s_has_prev = false;
+    }
+    return err;
 }
 
 esp_err_t epd_canvas_sleep(void)

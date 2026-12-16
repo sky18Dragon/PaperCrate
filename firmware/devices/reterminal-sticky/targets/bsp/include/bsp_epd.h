@@ -58,6 +58,11 @@ esp_err_t bsp_epd_init(void);
  * deadline. Keep this work off non-blocking callbacks. */
 esp_err_t bsp_epd_update(const uint8_t *frame, const uint8_t *prev, bool full);
 
+/* Fast-differential update seeded with caller-supplied `prev` even after a
+ * gray4 update (resets SSD1677 temp/border config without triggering a full
+ * flash waveform). Caller owns frame/prev (BSP_EPD_FRAME_BYTES each). */
+esp_err_t bsp_epd_update_fast_seeded(const uint8_t *frame, const uint8_t *prev);
+
 /* Show BSP_EPD_GRAY4_FRAME_BYTES of caller-owned 2 bpp data. Same context,
  * lifetime, argument/state and blocking contract as mono update. Always a full
  * grayscale refresh; the next mono update is full after success or an attempted

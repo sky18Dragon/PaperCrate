@@ -40,6 +40,10 @@ esp_err_t bridge_client_send_cmd(const sticky_wifi_cfg_t *cfg,
                                  bool ext_pwr,
                                  bridge_state_t *out);
 
+esp_err_t bridge_client_fetch_current_mono(const sticky_wifi_cfg_t *cfg,
+                                           bool landscape,
+                                           uint8_t *dst_48k);
+
 esp_err_t bridge_client_fetch_current_gray4(const sticky_wifi_cfg_t *cfg,
                                             bool landscape,
                                             uint8_t *dst_96k);

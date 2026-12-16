@@ -250,20 +250,21 @@ def _solid_cover_png(gray_value: int) -> bytes:
 
 
 @pytest.mark.parametrize(
-    ("profile_id", "fmt", "expected_len"),
+    ("profile_id", "orient", "fmt", "expected_len"),
     [
-        (DEFAULT_PROFILE, "gray4", GRAY4_BYTES),
-        (DEFAULT_PROFILE, "mono", MONO_BYTES),
-        (PICO_PROFILE, "gray16", PICO_GRAY16_BYTES),
-        (PICO_PROFILE, "mono", PICO_MONO_BYTES),
+        (DEFAULT_PROFILE, "landscape", "gray4", GRAY4_BYTES),
+        (DEFAULT_PROFILE, "landscape", "mono", MONO_BYTES),
+        (PICO_PROFILE, "landscape", "gray16", PICO_GRAY16_BYTES),
+        (PICO_PROFILE, "landscape", "mono", PICO_MONO_BYTES),
+        (PICO_PROFILE, "portrait", "gray16", PICO_GRAY16_BYTES),
+        (PICO_PROFILE, "portrait", "mono", PICO_MONO_BYTES),
     ],
 )
-@pytest.mark.parametrize("orient", ["landscape", "portrait"])
 def test_jewelcase_cover_both_devices_and_black_white_borders(
     profile_id: str,
+    orient: str,
     fmt: str,
     expected_len: int,
-    orient: str,
 ):
     black_cover = _solid_cover_png(0)
     white_cover = _solid_cover_png(255)
@@ -542,3 +543,150 @@ def test_pico_clean_white_margin_and_no_cover_sheen():
     right_margin = img.crop((spec.cx + case_w + spec.ext_r + 16, 0, spec.stage_w, spec.stage_h))
     assert set(bottom_margin.getdata()) == {255}
     assert set(right_margin.getdata()) == {255}
+
+
+@pytest.mark.parametrize(
+    ("fmt", "expected_len", "allowed"),
+    [
+        ("gray4", GRAY4_BYTES, {0, 85, 170, 255}),
+        ("mono", MONO_BYTES, {0, 255}),
+    ],
+)
+def test_sticky_portrait_coverflow_gray4_and_mono(fmt: str, expected_len: int, allowed: set[int]):
+    clear_render_cache()
+    black_cover = _solid_cover_png(0)
+    white_cover = _solid_cover_png(255)
+    mid_cover = _solid_cover_png(110)
+
+    # Full 5-album Cover Flow shelf
+    m_full = RenderModel(
+        album_name="Jay",
+        track_title="可爱女人",
+        artist="周杰伦",
+        album_index=0,
+        album_count=5,
+        track_count=10,
+        publish_time=973526400000,
+        battery_pct=88,
+        ext_power=False,
+        cover_bytes=black_cover,
+        prev_covers=(mid_cover, white_cover),
+        next_covers=(mid_cover, black_cover),
+        language="zh",
+    )
+    img_full = render_card_image(m_full, orient="portrait", fmt=fmt)
+    assert img_full.size == (480, 800)
+    assert set(img_full.tobytes()).issubset(allowed)
+    assert len(render_bsp_payload(m_full, orient="portrait", fmt=fmt)) == expected_len
+
+    # Pure-white outer corner stays clean white
+    assert img_full.getpixel((1, 1)) == 255
+
+    # Center cover (x=112..367, y=92..347) has crisp 1px black border even for solid white cover
+    m_white = RenderModel(
+        album_name="White Album",
+        artist="Tester",
+        album_index=4,
+        album_count=5,
+        cover_bytes=white_cover,
+        prev_covers=(black_cover, mid_cover),
+        next_covers=(black_cover, mid_cover),
+    )
+    img_white = render_card_image(m_white, orient="portrait", fmt=fmt)
+    assert img_white.getpixel((112, 180)) == 0
+    assert img_white.getpixel((367, 180)) == 0
+    assert img_white.getpixel((240, 92)) == 0
+
+    # Left & right tilted wing regions (x=30..96, y=140..280) contain non-white wing pixels when neighbors present
+    left_wing = img_full.crop((30, 140, 96, 280))
+    right_wing = img_full.crop((384, 140, 450, 280))
+    assert any(px < 255 for px in left_wing.tobytes())
+    assert any(px < 255 for px in right_wing.tobytes())
+
+    # Single-album crate leaves wing regions clean white
+    m_single = RenderModel(
+        album_name="Solo",
+        artist="Artist",
+        album_index=0,
+        album_count=1,
+        cover_bytes=black_cover,
+        prev_covers=(),
+        next_covers=(),
+    )
+    img_single = render_card_image(m_single, orient="portrait", fmt=fmt)
+    assert set(img_single.crop((24, 100, 96, 320)).getdata()) == {255}
+    assert set(img_single.crop((384, 100, 456, 320)).getdata()) == {255}
+
+    # Reflection below center dark cover has non-white pixels (y=351..410) and fades completely to white by y=460..498
+    refl_crop = img_full.crop((140, 352, 340, 405))
+    assert any(px < 255 for px in refl_crop.tobytes())
+    fade_end = img_full.crop((120, 460, 360, 498))
+    assert set(fade_end.getdata()) == {255}
+
+    # Scrubber thumb shifts from left end (album_index=0) to right end (album_index=4)
+    assert img_full.getpixel((116, 700)) == 0
+    assert img_white.getpixel((364, 700)) == 0
+
+
+def test_sticky_portrait_coverflow_cache_key_includes_neighbors():
+    clear_render_cache()
+    c_black = _solid_cover_png(0)
+    c_mid = _solid_cover_png(128)
+    m1 = RenderModel(
+        album_name="Test",
+        artist="A",
+        album_index=1,
+        album_count=5,
+        cover_bytes=c_black,
+        prev_covers=(c_black,),
+        next_covers=(c_black,),
+    )
+    m2 = RenderModel(
+        album_name="Test",
+        artist="A",
+        album_index=1,
+        album_count=5,
+        cover_bytes=c_black,
+        prev_covers=(c_mid,),
+        next_covers=(c_black,),
+    )
+    m3 = RenderModel(
+        album_name="Test",
+        artist="A",
+        album_index=1,
+        album_count=5,
+        cover_bytes=c_black,
+        prev_covers=(),
+        next_covers=(),
+    )
+    p1 = render_bsp_payload(m1, orient="portrait", fmt="gray4")
+    p2 = render_bsp_payload(m2, orient="portrait", fmt="gray4")
+    p3 = render_bsp_payload(m3, orient="portrait", fmt="gray4")
+    assert p1 != p2
+    assert p1 != p3
+    assert p2 != p3
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_sticky_portrait_coverflow_bilingual(lang: str):
+    c_dark = _solid_cover_png(48)
+    model = RenderModel(
+        album_name="失忆年代：被遗忘的一把手术刀与漫长的夜" if lang == "zh" else "The Dark Side of the Moon (50th Anniversary)",
+        artist="梁翘柏 Kubert Leung" if lang == "zh" else "Pink Floyd",
+        album_index=2,
+        album_count=12,
+        track_count=11,
+        publish_time=1262275200000,
+        battery_pct=64,
+        ext_power=True,
+        cover_bytes=c_dark,
+        prev_covers=(_solid_cover_png(120), _solid_cover_png(200)),
+        next_covers=(_solid_cover_png(90), _solid_cover_png(180)),
+        language=lang,
+    )
+    img = render_card_image(model, orient="portrait", fmt="gray4")
+    assert img.size == (480, 800)
+    assert set(img.tobytes()).issubset({0, 85, 170, 255})
+    # Header area (y=18..46) and centered metadata area (y=510..660) both render dark ink pixels
+    assert any(px == 0 for px in img.crop((24, 18, 456, 46)).tobytes())
+    assert any(px == 0 for px in img.crop((28, 510, 452, 660)).tobytes())
