@@ -48,6 +48,7 @@ Driven by the onboard 6-axis IMU (`LSM6DS3TR-C`), Sticky automatically adapts it
   - The Mac advertises `_papercrate._tcp.local.` via mDNS. Sticky and Read Pico connect to the Mac address saved during Wi-Fi setup.
 - **SoftAP Provisioning & Power Management**:
   - Captive portal **`PaperCrate-Setup`** (`http://192.168.4.1`) with fast `2.4 GHz` Wi-Fi pre-scan and NVS persistence.
+  - Dropped Wi-Fi links reconnect in the background (`1 s` to `60 s` backoff); with saved credentials, an unused portal restarts after `5 min` to retry them.
   - Polls the `BQ27220` fuel gauge and USB-C external-power status every `15 s`, dynamically toggles Wi-Fi power-save mode on battery vs USB, and supports deep sleep with `AI` button wake.
 
 ---
@@ -166,6 +167,16 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware/tests/test_mini_json.c \
   firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_mini_json && /tmp/test_mini_json
+
+core=firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core
+clang -std=c99 -Wall -Wextra -Werror -I"$core" firmware/tests/test_wifi_recovery.c \
+  -o /tmp/test_wifi_recovery && /tmp/test_wifi_recovery
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware/tests/stubs -Ifirmware/devices/reterminal-sticky/targets/bsp/include \
+  -I"$core/.." -I"$core/../ui" -I"$core" \
+  firmware/tests/test_epd_canvas_sleep.c "$core/../ui/epd_canvas.c" "$core/epd_refresh_policy.c" \
+  -o /tmp/test_epd_canvas_sleep && /tmp/test_epd_canvas_sleep
 
 # Read Pico Host C99 unit tests (accel-only posture FSM, mono/gray16 180° helpers, mini_json)
 clang -std=c99 -Wall -Wextra -Werror \

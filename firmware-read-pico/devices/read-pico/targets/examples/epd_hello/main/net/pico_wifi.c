@@ -18,6 +18,7 @@
 #include "mini_json.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "wifi_recovery.h"
 
 static const char *TAG = "pico_wifi";
 
@@ -35,8 +36,11 @@ static SemaphoreHandle_t s_scan_mux;
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static int s_retries;
-static bool s_sta_connecting;
-static bool s_connected;
+static uint32_t s_reconnect_attempt;
+static esp_timer_handle_t s_reconnect_timer;
+static volatile bool s_sta_connecting; /* initial bounded attempt inside connect() */
+static volatile bool s_sta_maintain;   /* keep the link alive with backoff afterwards */
+static volatile bool s_connected;
 static char s_ip_str[20] = "0.0.0.0";
 
 static char s_scan_cache_json[SCAN_JSON_CAP] = "[]";
@@ -49,6 +53,33 @@ typedef struct {
     char ssid[33];
     int8_t rssi;
 } ap_summary_t;
+
+static void reconnect_timer_cb(void *arg)
+{
+    (void)arg;
+    if (s_sta_maintain && !s_connected) {
+        esp_wifi_connect();
+    }
+}
+
+static void schedule_reconnect(void)
+{
+    uint32_t delay_ms = wifi_reconnect_delay_ms(s_reconnect_attempt);
+    s_reconnect_attempt++;
+    ESP_LOGW(TAG, "STA link down, reconnect #%u in %u ms",
+             (unsigned)s_reconnect_attempt, (unsigned)delay_ms);
+    esp_timer_stop(s_reconnect_timer);
+    esp_timer_start_once(s_reconnect_timer, (uint64_t)delay_ms * 1000ULL);
+}
+
+static void cancel_reconnect(void)
+{
+    s_sta_maintain = false;
+    s_reconnect_attempt = 0;
+    if (s_reconnect_timer) {
+        esp_timer_stop(s_reconnect_timer);
+    }
+}
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -67,7 +98,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
                 esp_wifi_connect();
             } else if (s_evt_grp) {
                 xEventGroupSetBits(s_evt_grp, WIFI_FAIL_BIT);
+                if (s_sta_maintain) {
+                    schedule_reconnect(); /* connect() timed out while this event was handled */
+                }
             }
+        } else if (s_sta_maintain) {
+            schedule_reconnect();
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
         s_scan_done_pending = true;
@@ -75,6 +111,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
         snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&event->ip_info.ip));
         s_retries = 0;
+        s_reconnect_attempt = 0;
         s_connected = true;
         ESP_LOGI(TAG, "STA got IP: %s", s_ip_str);
         if (s_evt_grp) {
@@ -97,6 +134,11 @@ static esp_err_t ensure_wifi_stack(void)
     (void)s_ap_netif;
     s_evt_grp = xEventGroupCreate();
     s_scan_mux = xSemaphoreCreateMutex();
+    const esp_timer_create_args_t timer_args = {
+        .callback = reconnect_timer_cb,
+        .name = "wifi_reconnect",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_reconnect_timer));
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -255,6 +297,7 @@ esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power)
     if (!cfg || !cfg->valid) return ESP_ERR_INVALID_ARG;
     ESP_ERROR_CHECK(ensure_wifi_stack());
 
+    cancel_reconnect();
     xEventGroupClearBits(s_evt_grp, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
     s_retries = 0;
     s_connected = false;
@@ -283,16 +326,25 @@ esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power)
         pdFALSE,
         pdMS_TO_TICKS(15000));
 
+    /* Hand over to background maintenance on success and failure alike. Set maintain first so a
+     * disconnect event landing between the two writes is never dropped. */
+    s_sta_maintain = true;
     s_sta_connecting = false;
     if (bits & WIFI_CONNECTED_BIT) {
+        if (!s_connected) {
+            schedule_reconnect(); /* link already dropped again during the handover */
+        }
         return ESP_OK;
     }
-    esp_wifi_stop();
+    if (xEventGroupGetBits(s_evt_grp) & WIFI_FAIL_BIT) {
+        schedule_reconnect(); /* bounded retries exhausted: no attempt is in flight */
+    }
     return ESP_ERR_TIMEOUT;
 }
 
 void pico_wifi_stop(void)
 {
+    cancel_reconnect();
     s_sta_connecting = false;
     s_connected = false;
     snprintf(s_ip_str, sizeof(s_ip_str), "0.0.0.0");
@@ -506,6 +558,7 @@ void pico_wifi_start_portal(const pico_wifi_cfg_t *existing)
     s_portal_existing = existing;
     ESP_ERROR_CHECK(ensure_wifi_stack());
 
+    cancel_reconnect();
     s_sta_connecting = false;
     s_scan_in_progress = false;
     s_scan_done_pending = false;
@@ -560,7 +613,18 @@ void pico_wifi_start_portal(const pico_wifi_cfg_t *existing)
     httpd_register_uri_handler(server, &u_any);
 
     ESP_LOGI(TAG, "SoftAP 'PaperCrate-Setup' active at http://192.168.4.1");
+    const bool has_config = existing && existing->valid;
+    int64_t last_client_us = esp_timer_get_time();
     for (;;) {
+        wifi_sta_list_t clients = {0};
+        if (esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0) {
+            last_client_us = esp_timer_get_time();
+        }
+        uint32_t idle_ms = (uint32_t)((esp_timer_get_time() - last_client_us) / 1000);
+        if (wifi_portal_should_retry(has_config, idle_ms)) {
+            ESP_LOGW(TAG, "Setup portal idle; restarting to retry saved Wi-Fi");
+            esp_restart();
+        }
         if (s_scan_done_pending) {
             s_scan_done_pending = false;
             if (s_scan_in_progress) {

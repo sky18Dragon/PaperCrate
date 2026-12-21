@@ -272,6 +272,8 @@ class PaperCrateController:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
 
         self.shelves: dict[str, list[AlbumEntry]] = {"crate": []}
+        self._shelf_cookie: str | None = None
+        self._shelf_refresh_needed = True
         self.state = PlaybackState()
         self._current_cover: bytes | None = None
         self._loaded_album_id: str = ""
@@ -488,34 +490,63 @@ class PaperCrateController:
                     results[i] = None
         return tuple(results)
 
+    @property
+    def shelf_refresh_needed(self) -> bool:
+        """True until a refresh completes without upstream failures."""
+        with self._lock:
+            return self._shelf_refresh_needed
+
+    def _keep_shelf_locked(self, cookie: str) -> bool:
+        """Decide whether a failed refresh must leave the current shelf untouched."""
+        self._shelf_refresh_needed = True
+        return bool(self.shelves["crate"]) and self._shelf_cookie == cookie
+
     def refresh_shelves(self) -> dict[str, int]:
+        with self._lock:
+            cookie = self._cookie
         crate: list[AlbumEntry] = []
-        if self._cookie:
+        failed = False
+        if cookie:
             try:
-                crate = self.ncm.get_crate(self._cookie)
-            except Exception:
-                crate = []
+                crate = self.ncm.get_crate(cookie)
+            except Exception as exc:
+                log.warning("Shelf refresh failed: %s", type(exc).__name__)
+                failed = True
+                with self._lock:
+                    if self._cookie != cookie or self._keep_shelf_locked(cookie):
+                        return {"crate": len(self.shelves["crate"])}
 
         if not crate:
             for aid in DEFAULT_FALLBACK_ALBUM_IDS:
                 try:
-                    album, _ = self.ncm.get_album(aid, self._cookie)
+                    album, _ = self.ncm.get_album(aid, cookie)
                     crate.append(album)
                 except Exception:
-                    continue
+                    failed = True
 
         if crate and crate[0].publish_time == 0:
             try:
-                full_first, tracks = self.ncm.get_album(crate[0].id, self._cookie)
+                full_first, tracks = self.ncm.get_album(crate[0].id, cookie)
                 crate[0].publish_time = full_first.publish_time
                 if full_first.track_count or tracks:
                     crate[0].track_count = full_first.track_count or len(tracks)
             except Exception:
                 pass
 
+        # Warm the idle cover outside the lock so a slow CDN cannot stall state readers.
         with self._lock:
+            idle_album_id = self.state.album_id
+        idle_album = next((a for a in crate if a.id == idle_album_id), crate[0] if crate else None)
+        covers = {idle_album.id: self._fetch_cover_bytes(idle_album)} if idle_album else {}
+
+        with self._lock:
+            # Discard results of a session that logged in or out while this refresh was in flight.
+            if self._cookie != cookie or (failed and self._keep_shelf_locked(cookie)):
+                return {"crate": len(self.shelves["crate"])}
             changed = self.shelves["crate"] != crate
             self.shelves["crate"] = crate
+            self._shelf_cookie = cookie
+            self._shelf_refresh_needed = failed
             self.state.shelf = "crate"
             self.state.album_count = len(crate)
             self.state.album_index = self._find_album_index_locked(self.state.album_id)
@@ -523,7 +554,7 @@ class PaperCrateController:
                 self.state.shelf_ver = self.state.shelf_ver % 2_147_483_647 + 1
                 self.state.frame_ver += 1
             if self.state.mode == "idle" and changed:
-                self._restore_idle_album_locked()
+                self._restore_idle_album_locked(covers)
         self._emit_state()
         return {"crate": len(crate)}
 
@@ -574,7 +605,7 @@ class PaperCrateController:
     def _find_album_index_locked(self, album_id: str) -> int:
         return next((i for i, entry in enumerate(self.shelves["crate"]) if entry.id == album_id), -1)
 
-    def _restore_idle_album_locked(self) -> None:
+    def _restore_idle_album_locked(self, covers: dict[str, bytes | None] | None = None) -> None:
         items = self.shelves["crate"]
         idx = self._find_album_index_locked(self.state.album_id)
         if idx < 0 and items:
@@ -591,7 +622,10 @@ class PaperCrateController:
         self.state.track_count = album.track_count if album else 0
         self.state.publish_time = album.publish_time if album else 0
         self._loaded_album_id = ""
-        self._current_cover = self._fetch_cover_bytes(album) if album else None
+        if album and covers and album.id in covers:
+            self._current_cover = covers[album.id]
+        else:
+            self._current_cover = self._fetch_cover_bytes(album) if album else None
         self.state.cover_hash = self._hash_bytes(self._current_cover)
         self.state.frame_ver += 1
 

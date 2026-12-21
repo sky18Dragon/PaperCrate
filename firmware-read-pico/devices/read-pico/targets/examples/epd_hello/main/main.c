@@ -57,7 +57,8 @@ static void enter_setup_portal(bool landscape, const pico_wifi_cfg_t *existing)
     pico_wifi_start_portal(existing);
 }
 
-static void connect_wifi_or_portal(bool landscape, const pico_wifi_cfg_t *cfg, bool ext_power, char *ip_buf, size_t ip_cap)
+static void connect_wifi(bool landscape, const pico_wifi_cfg_t *cfg, bool ext_power, bool portal_on_fail,
+                         char *ip_buf, size_t ip_cap)
 {
     char line1[96];
     char line2[96];
@@ -67,8 +68,11 @@ static void connect_wifi_or_portal(bool landscape, const pico_wifi_cfg_t *cfg, b
     pico_canvas_present_gray16(true);
 
     if (pico_wifi_connect(cfg, ext_power) != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
-        enter_setup_portal(landscape, cfg);
+        if (portal_on_fail) {
+            ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
+            enter_setup_portal(landscape, cfg);
+        }
+        ESP_LOGW(TAG, "Wi-Fi unavailable; reconnecting in background");
     }
     pico_wifi_get_ip(ip_buf, ip_cap);
 }
@@ -153,7 +157,7 @@ void app_main(void)
     }
 
     char ip_str[20] = {0};
-    connect_wifi_or_portal(landscape, &wifi_cfg, batt.ext_power, ip_str, sizeof(ip_str));
+    connect_wifi(landscape, &wifi_cfg, batt.ext_power, true, ip_str, sizeof(ip_str));
     ESP_LOGI(TAG, "Connected IP=%s, bridge=%s:%u", ip_str, wifi_cfg.host, wifi_cfg.port);
     log_heap_telemetry("post_wifi");
 
@@ -199,7 +203,8 @@ void app_main(void)
             /* Woke up: reconnect Wi-Fi and force fresh sync + redraw */
             (void)pico_power_read_battery(hw, &batt);
             pico_power_set_ext_power(batt.ext_power);
-            connect_wifi_or_portal(landscape, &wifi_cfg, batt.ext_power, ip_str, sizeof(ip_str));
+            /* These credentials worked before sleep: treat a failure as an outage, not a setup problem. */
+            connect_wifi(landscape, &wifi_cfg, batt.ext_power, false, ip_str, sizeof(ip_str));
             last_frame_ver = -1;
             offline_misses = 0;
             shown_offline = false;
@@ -415,6 +420,7 @@ void app_main(void)
                 offline_misses++;
                 if (offline_misses >= 3 && !shown_offline) {
                     shown_offline = true;
+                    pico_wifi_get_ip(ip_str, sizeof(ip_str));
                     pico_canvas_render_offline_overlay(landscape, ip_str, wifi_cfg.host, wifi_cfg.port);
                     pico_canvas_present_gray16(false);
                 }

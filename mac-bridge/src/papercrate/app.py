@@ -39,6 +39,8 @@ _ALLOWED_ACTIONS = frozenset({
 })
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "[::1]", "testclient", "testserver"})
 _MAX_WS_MSG_BYTES = 8192
+_SHELF_RETRY_MIN_S = 15.0
+_SHELF_RETRY_MAX_S = 300.0
 
 
 class _WsHub:
@@ -225,10 +227,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         hub.loop = asyncio.get_running_loop()
-        poll_task = None
+        tasks: list[asyncio.Task[None]] = []
         if enable_background:
-            await asyncio.to_thread(ctrl.ncm.wait_ready, 6.0)
-            await asyncio.to_thread(ctrl.refresh_shelves)
             lan_ip = await asyncio.to_thread(current_lan_ip)
             await asyncio.to_thread(mdns.register, lan_ip, runtime_cfg["port"])
 
@@ -243,12 +243,29 @@ def create_app(
                     sleep_s = 2.0 if ctrl.state.mode == "netease_mirror" else 4.0
                     await asyncio.sleep(sleep_s)
 
-            poll_task = asyncio.create_task(_poll_loop())
+            async def _shelf_loop():
+                """Load the shelf without delaying readiness, then retry while upstream fails."""
+                delay_s = _SHELF_RETRY_MIN_S
+                await asyncio.to_thread(ctrl.ncm.wait_ready, 6.0)
+                while True:
+                    if ctrl.shelf_refresh_needed:
+                        try:
+                            await asyncio.to_thread(ctrl.refresh_shelves)
+                        except Exception:
+                            log.exception("Background shelf refresh failed")
+                    if ctrl.shelf_refresh_needed:
+                        await asyncio.sleep(delay_s)
+                        delay_s = min(delay_s * 2, _SHELF_RETRY_MAX_S)
+                    else:
+                        delay_s = _SHELF_RETRY_MIN_S
+                        await asyncio.sleep(delay_s)
+
+            tasks = [asyncio.create_task(_poll_loop()), asyncio.create_task(_shelf_loop())]
         try:
             yield
         finally:
-            if poll_task:
-                poll_task.cancel()
+            for task in tasks:
+                task.cancel()
             ctrl.player.stop()
             mdns.unregister()
 

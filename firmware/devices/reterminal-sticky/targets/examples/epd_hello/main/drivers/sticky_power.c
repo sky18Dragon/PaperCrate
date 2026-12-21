@@ -247,5 +247,8 @@ void sticky_enter_deep_sleep(bool enable_imu_wake)
              (unsigned long long)ext1_mask, (int)enable_imu_wake);
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(30));
+    /* Automatic light sleep leaves its timer wakeup armed, which would end deep sleep at once. Disarm it
+     * after the last blocking call, because every idle period arms it again. */
+    (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     esp_deep_sleep_start();
 }

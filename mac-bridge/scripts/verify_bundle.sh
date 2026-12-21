@@ -95,6 +95,15 @@ if ! codesign --verify --deep --strict --verbose=2 "${APP_DIR}" 2>&1; then
   fail "codesign --verify --deep --strict failed"
 fi
 
+if [[ "${EXPECTED_ARCH}" == "$(uname -m)" ]]; then
+  echo "==> Executing bundled Node.js runtime"
+  if ! "${RUNTIME}/node/bin/node" -e 'process.exit(0)'; then
+    fail "Bundled Node.js failed to execute (check hardened runtime entitlements)"
+  fi
+else
+  warn "Skipping Node.js execution check: ${EXPECTED_ARCH} bundle on $(uname -m) host"
+fi
+
 echo "==> Audit complete: ${ERRORS} error(s), ${WARNINGS} warning(s)"
 if [[ "${ERRORS}" -ne 0 ]]; then
   exit 1

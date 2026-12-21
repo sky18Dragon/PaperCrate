@@ -353,7 +353,7 @@ void epd_canvas_render_status(bool landscape, const char *headline, const char *
     draw_text_wrapped(landscape, margin, h - 38, "HOLD UP+DOWN 2S FOR WIFI SETUP", 2, 0, tw, 20, 1);
 }
 
-void epd_canvas_render_sleep(bool landscape)
+static void render_sleep(bool landscape)
 {
     memset(s_gray4, 0xFF, BSP_EPD_GRAY4_FRAME_BYTES);
     memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
@@ -459,6 +459,14 @@ esp_err_t epd_canvas_present_gray4(void)
         s_has_prev = false;
     }
     return err;
+}
+
+esp_err_t epd_canvas_show_sleep(bool landscape)
+{
+    render_sleep(landscape);
+    /* The fast path seeds "previous" from s_gray4, which now holds the sleep screen rather than
+     * the panel content, so a gray4 panel needs a gray4 update. */
+    return s_panel_is_gray4 ? epd_canvas_present_gray4() : epd_canvas_present_fast();
 }
 
 esp_err_t epd_canvas_blit_raw_mono(const uint8_t *mono_48k, bool full)

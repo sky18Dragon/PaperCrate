@@ -272,7 +272,8 @@ fi
 
 sign_macho() {
   local item="$1"
-  codesign "${SIGN_ARGS[@]}" "${item}"
+  shift
+  codesign "${SIGN_ARGS[@]}" "$@" "${item}"
 }
 
 while IFS= read -r macho; do
@@ -287,10 +288,18 @@ if [[ -f "${RUNTIME}/media-control/lib/media-control/MediaRemoteAdapterTestClien
   codesign "${SIGN_ARGS[@]}" "${RUNTIME}/media-control/lib/media-control/MediaRemoteAdapterTestClient"
 fi
 sign_macho "${PY_DST}/bin/python3.10"
-sign_macho "${NODE_DST}/bin/node"
+# Re-signing drops Node's original entitlements; V8 aborts under hardened runtime without allow-jit.
+sign_macho "${NODE_DST}/bin/node" --entitlements "${SCRIPT_DIR}/entitlements.plist"
 
 # 9. Write manifest.json after signing runtimes
-BUNDLED_NODE_VER="$("${NODE_DST}/bin/node" --version 2>/dev/null || echo "${NODE_VERSION}")"
+if ! BUNDLED_NODE_VER="$("${NODE_DST}/bin/node" --version)"; then
+  if [[ "${ARCH}" == "${HOST_ARCH}" ]]; then
+    echo "Signed Node.js runtime failed to execute: ${NODE_DST}/bin/node" >&2
+    exit 1
+  fi
+  echo "NOTE: Cannot execute ${ARCH} Node.js on ${HOST_ARCH}; recording the pinned version." >&2
+  BUNDLED_NODE_VER="v${NODE_VERSION}"
+fi
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '{\n  "appName": "%s",\n  "version": "%s",\n  "build": "%s",\n  "arch": "%s",\n  "minMacOS": "%s",\n  "pythonVersion": "%s",\n  "nodeVersion": "%s",\n  "mediaControlBundled": %s,\n  "builtAt": "%s"\n}\n' \
   "${APP_NAME}" "${APP_VERSION}" "${APP_BUILD}" "${ARCH}" "${MIN_MACOS_VERSION}" "${PYTHON_VERSION}" "${BUNDLED_NODE_VER}" "${MC_BUNDLED}" "${BUILT_AT}" \

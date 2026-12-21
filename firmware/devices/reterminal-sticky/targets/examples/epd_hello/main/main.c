@@ -95,8 +95,7 @@ static void enter_ordered_deep_sleep(bool auto_sleep,
 
     if (!auto_sleep) {
         /* Manual 2s AI-key hold shows explicit sleeping banner. Auto-sleep preserves the album cover. */
-        epd_canvas_render_sleep(landscape);
-        epd_canvas_present_fast();
+        epd_canvas_show_sleep(landscape);
     }
 
     bridge_client_deinit();
@@ -215,8 +214,13 @@ void app_main(void)
     }
 
     if (sticky_wifi_connect(&wifi_cfg, batt.ext_power) != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
-        enter_setup_portal(landscape, &wifi_cfg);
+        if (resumed_cover) {
+            /* These credentials worked before sleep: treat it as an outage, not a setup problem. */
+            ESP_LOGW(TAG, "Wi-Fi unavailable after auto sleep; reconnecting in background");
+        } else {
+            ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
+            enter_setup_portal(landscape, &wifi_cfg);
+        }
     }
 
     char ip_str[20] = {0};
@@ -462,6 +466,7 @@ void app_main(void)
                         }
                         power_policy_note_epd_refresh(&policy);
                     } else {
+                        sticky_wifi_get_ip(ip_str, sizeof(ip_str));
                         snprintf(line1, sizeof(line1), "STICKY IP: %s", ip_str);
                         snprintf(line2, sizeof(line2), "TARGET: HTTP://%s:%u", wifi_cfg.host, wifi_cfg.port);
                         epd_canvas_render_status(landscape, "WAITING FOR MAC BRIDGE", line1, line2);

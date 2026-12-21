@@ -38,6 +38,16 @@ jobs:
             firmware/tests/test_power_policy.c "$core/power_policy.c" \
             -lm -o /tmp/test_sticky_power && /tmp/test_sticky_power
 
+          gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
+            firmware/tests/test_wifi_recovery.c \
+            -o /tmp/test_sticky_wifi_recovery && /tmp/test_sticky_wifi_recovery
+
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/tests/stubs -Ifirmware/devices/reterminal-sticky/targets/bsp/include \
+            -I"$core/.." -I"$core/../ui" -I"$core" \
+            firmware/tests/test_epd_canvas_sleep.c "$core/../ui/epd_canvas.c" "$core/epd_refresh_policy.c" \
+            -o /tmp/test_epd_canvas_sleep && /tmp/test_epd_canvas_sleep
+
       - name: Build ESP32-S3 Firmware (epd_hello)
         run: |
           source /opt/esp/idf/export.sh
@@ -116,6 +126,10 @@ jobs:
             firmware-read-pico/tests/test_pico_power_policy.c \
             "$core/pico_power_policy.c" "$core/posture_fsm.c" \
             -lm -o /tmp/test_pico_power && /tmp/test_pico_power
+
+          gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
+            firmware-read-pico/tests/test_wifi_recovery.c \
+            -o /tmp/test_pico_wifi_recovery && /tmp/test_pico_wifi_recovery
 
           wave="$example/components/e0470_epaper_waveform"
           epd="$example/components/epdiy"
