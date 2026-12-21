@@ -175,7 +175,7 @@ void app_main(void)
     bool retry_gray16 = false;
     bool retry_full_refresh = false;
     bool pending_confirm = false;
-    bool initial_posture_synced = false;
+    bool posture_synced = false; /* false: reconcile playback with the posture after the next health poll */
     int browse_idx = 0;
     int browse_shelf_ver = 0;
     int64_t preview_visible_us = 0;
@@ -246,10 +246,14 @@ void app_main(void)
                 pending_confirm = false;
                 ESP_LOGI(TAG, "Posture -> LANDSCAPE (flip180=%d X=%dmg Y=%dmg Z=%dmg idx=%d)",
                          landscape_flip_180, acc.x_mg, acc.y_mg, acc.z_mg, target_idx);
+                if (!was_landscape) {
+                    posture_synced = false;
+                }
                 if (bstate.compatible) {
                     if (!was_landscape) {
                         if (pico_bridge_send_cmd(&wifi_cfg, action, "crate", target_idx, "landscape",
                                                  batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
+                            posture_synced = true;
                             last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
                             last_reported_ext_pwr = batt.ext_power;
                             refresh_gray16 = true;
@@ -270,9 +274,11 @@ void app_main(void)
                 retry_full_refresh = true;
                 ESP_LOGI(TAG, "Posture -> PORTRAIT (pause, X=%dmg Y=%dmg Z=%dmg)",
                          acc.x_mg, acc.y_mg, acc.z_mg);
+                posture_synced = false;
                 if (bstate.compatible &&
                     pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index, "portrait",
                                          batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
+                    posture_synced = true;
                     last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
                     last_reported_ext_pwr = batt.ext_power;
                     refresh_gray16 = true;
@@ -372,12 +378,12 @@ void app_main(void)
             esp_err_t herr = pico_bridge_poll_health(&wifi_cfg, &bstate);
             if (herr == ESP_OK && bstate.online && bstate.compatible) {
                 offline_misses = 0;
-                if (!initial_posture_synced) {
-                    initial_posture_synced = true;
+                if (!posture_synced) {
                     if (fsm.stable == POSTURE_LANDSCAPE && !bstate.playing) {
                         if (pico_bridge_send_cmd(&wifi_cfg, "play", "crate", bstate.album_index,
                                                  "landscape", batt.valid, batt.soc_pct,
                                                  batt.ext_power, &bstate) == ESP_OK) {
+                            posture_synced = true;
                             last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
                             last_reported_ext_pwr = batt.ext_power;
                             refresh_gray16 = true;
@@ -386,11 +392,13 @@ void app_main(void)
                         if (pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
                                                  "portrait", batt.valid, batt.soc_pct,
                                                  batt.ext_power, &bstate) == ESP_OK) {
+                            posture_synced = true;
                             last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
                             last_reported_ext_pwr = batt.ext_power;
                             refresh_gray16 = true;
                         }
                     } else {
+                        posture_synced = true;
                         if (pico_bridge_send_cmd(&wifi_cfg, "heartbeat", "crate", bstate.album_index,
                                                  posture_name(fsm.stable), batt.valid, batt.soc_pct,
                                                  batt.ext_power, &bstate) == ESP_OK) {

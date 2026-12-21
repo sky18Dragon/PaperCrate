@@ -244,7 +244,7 @@ void app_main(void)
     bool last_frame_landscape = resumed_cover ? (restored.last_landscape != 0U) : landscape;
     bool offline_overlay_dirty = false;
     bool pending_confirm = false;
-    bool initial_posture_synced = false;
+    bool posture_synced = false; /* false: reconcile playback with the posture after the next health poll */
     int browse_idx = resumed_cover ? (int)restored.album_index : 0;
     int browse_shelf_ver = 0;
     int reported_batt_pct = -1;
@@ -293,20 +293,18 @@ void app_main(void)
                 power_policy_note_activity(&policy, true);
                 epd_refresh_policy_note_activity(&rpolicy, now_us);
                 ESP_LOGI(TAG, "Posture -> LANDSCAPE (play idx=%d)", target_idx);
-                if (bridge_client_send_cmd(&wifi_cfg, action, "crate", target_idx,
-                                           "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                    refresh_mono = true;
-                }
+                posture_synced = bridge_client_send_cmd(&wifi_cfg, action, "crate", target_idx,
+                                                        "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK;
+                refresh_mono = refresh_mono || posture_synced;
             } else if (pe == POSTURE_EVT_PORTRAIT) {
                 landscape = false;
                 pending_confirm = false;
                 power_policy_note_activity(&policy, true);
                 epd_refresh_policy_note_activity(&rpolicy, now_us);
                 ESP_LOGI(TAG, "Posture -> PORTRAIT (pause)");
-                if (bridge_client_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
-                                           "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                    refresh_mono = true;
-                }
+                posture_synced = bridge_client_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
+                                                        "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK;
+                refresh_mono = refresh_mono || posture_synced;
             } else if (!shown_offline &&
                        (pe == POSTURE_EVT_TILT_NEXT || pe == POSTURE_EVT_TILT_PREV) &&
                        bstate.album_count > 0) {
@@ -425,21 +423,19 @@ void app_main(void)
             poll_ms = 0;
             if (bridge_client_poll_health(&wifi_cfg, &bstate) == ESP_OK && bstate.online) {
                 offline_misses = 0;
-                if (!initial_posture_synced) {
-                    initial_posture_synced = true;
+                if (!posture_synced) {
                     if (fsm.stable == POSTURE_LANDSCAPE && !bstate.playing) {
-                        ESP_LOGI(TAG, "Boot landscape sync -> play album %d", bstate.album_index);
-                        if (bridge_client_send_cmd(&wifi_cfg, "play", "crate", bstate.album_index,
-                                                   "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                            refresh_mono = true;
-                        }
+                        ESP_LOGI(TAG, "Landscape sync -> play album %d", bstate.album_index);
+                        posture_synced = bridge_client_send_cmd(&wifi_cfg, "play", "crate", bstate.album_index,
+                                                                "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK;
+                        refresh_mono = refresh_mono || posture_synced;
                     } else if (fsm.stable == POSTURE_PORTRAIT && bstate.playing) {
-                        ESP_LOGI(TAG, "Boot portrait sync -> pause");
-                        if (bridge_client_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
-                                                   "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                            refresh_mono = true;
-                        }
+                        ESP_LOGI(TAG, "Portrait sync -> pause");
+                        posture_synced = bridge_client_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
+                                                                "portrait", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK;
+                        refresh_mono = refresh_mono || posture_synced;
                     } else {
+                        posture_synced = true;
                         bridge_client_send_cmd(&wifi_cfg, "heartbeat", "crate", bstate.album_index,
                                                posture_name(fsm.stable), batt.soc_pct, batt.ext_power, &bstate);
                     }

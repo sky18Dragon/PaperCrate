@@ -63,6 +63,7 @@ class AlbumPlayer:
         self._proc: subprocess.Popen | None = None
         self._paused = False
         self._stopping = False
+        self._ended = False
         self._tracks: list[TrackItem] = []
         self._track_index = 0
         self._generation = 0
@@ -102,6 +103,7 @@ class AlbumPlayer:
             self._track_index = max(0, min(start_index, len(tracks) - 1))
             self._paused = False
             self._stopping = False
+            self._ended = False
             self._generation += 1
             gen = self._generation
         threading.Thread(target=self._play_current, args=(gen,), daemon=True).start()
@@ -215,6 +217,7 @@ class AlbumPlayer:
                 self._track_index += 1
             else:
                 self._paused = False
+                self._ended = True
         if (failed or not advance) and self._on_track_change:
             self._on_track_change(idx, False)
         if advance:
@@ -226,7 +229,7 @@ class AlbumPlayer:
                 self._proc.send_signal(signal.SIGSTOP)
                 self._paused = True
                 return True
-            if self._proc is None and self._tracks and not self._stopping and not self._paused:
+            if self._proc is None and self._tracks and not (self._stopping or self._paused or self._ended):
                 self._paused = True
                 self._generation += 1
                 return True
@@ -254,6 +257,7 @@ class AlbumPlayer:
                 return False
             self._track_index = (self._track_index + 1) % len(self._tracks)
             self._paused = False
+            self._ended = False
             self._generation += 1
             gen = self._generation
             self._terminate_proc_locked()
@@ -266,6 +270,7 @@ class AlbumPlayer:
                 return False
             self._track_index = (self._track_index - 1) % len(self._tracks)
             self._paused = False
+            self._ended = False
             self._generation += 1
             gen = self._generation
             self._terminate_proc_locked()

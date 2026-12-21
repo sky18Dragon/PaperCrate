@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "mini_json.h"
 
 static const char *TAG = "pico_bridge";
@@ -322,15 +323,16 @@ esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
     if (battery_valid) {
         snprintf(battery, sizeof(battery), "%u", (unsigned)battery_pct);
     }
+    /* http_request_json() may resend this body; cmd_id lets the bridge run the command only once. */
     char body[288];
     snprintf(body, sizeof(body),
              "{\"action\":\"%s\",\"shelf\":\"%s\",\"album_index\":%d,"
-             "\"posture\":\"%s\",\"battery_pct\":%s,\"ext_pwr\":%s%s}",
+             "\"posture\":\"%s\",\"battery_pct\":%s,\"ext_pwr\":%s%s,\"cmd_id\":\"%08lx\"}",
              action ? action : "heartbeat",
              shelf ? shelf : "crate",
              album_index,
              posture ? posture : "unknown",
-             battery, ext_pwr ? "true" : "false", revision);
+             battery, ext_pwr ? "true" : "false", revision, (unsigned long)esp_random());
 
     char resp[1024] = {0};
     esp_err_t err = http_request_json(cfg, "/api/cmd", body, resp, sizeof(resp));

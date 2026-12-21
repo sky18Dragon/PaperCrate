@@ -4,10 +4,11 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
@@ -59,10 +60,11 @@ class _WsHub:
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         dead: list[WebSocket] = []
-        text = json.dumps(payload, ensure_ascii=False)
+        payload = dict(payload)
         for ws in list(self.clients):
             try:
-                await ws.send_text(text)
+                payload["frame_ver"] = self.controller.get_state_dict(_device_id(ws))["frame_ver"]
+                await ws.send_text(json.dumps(payload, ensure_ascii=False))
             except Exception:
                 dead.append(ws)
         for ws in dead:
@@ -87,7 +89,13 @@ def _is_loopback_client(host: str | None) -> bool:
     return (host or "").strip().lower() in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
-def _validate_same_origin_headers(request: Request) -> None:
+def _device_id(conn: Request | WebSocket) -> str | None:
+    """Identify a device by LAN address; loopback viewers follow the last reporting device."""
+    host = (conn.client.host if conn.client else "").strip().lower()
+    return None if host in ("", "127.0.0.1", "::1", "localhost") else host
+
+
+def _validate_same_origin_headers(request: Request | WebSocket) -> None:
     sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if sec_fetch and sec_fetch not in ("same-origin", "none"):
         raise HTTPException(status_code=403, detail="Cross-site request blocked")
@@ -154,6 +162,11 @@ def _validate_command_payload(payload: Any) -> dict[str, Any]:
         if type(revision) is not int or not 1 <= revision <= 2_147_483_647:
             raise HTTPException(status_code=400, detail="Invalid shelf_ver")
         cleaned["shelf_ver"] = revision
+    if payload.get("cmd_id") is not None:
+        cmd_id = payload["cmd_id"]
+        if not isinstance(cmd_id, str) or not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", cmd_id):
+            raise HTTPException(status_code=400, detail="Invalid cmd_id")
+        cleaned["cmd_id"] = cmd_id
     if "posture" in payload and payload["posture"] is not None:
         posture = str(payload["posture"]).strip()
         if len(posture) > 32:
@@ -232,14 +245,25 @@ def create_app(
             lan_ip = await asyncio.to_thread(current_lan_ip)
             await asyncio.to_thread(mdns.register, lan_ip, runtime_cfg["port"])
 
+            failing: set[str] = set()
+
+            async def _run_step(name: str, step: Callable[[], None]) -> None:
+                """Keep the loop alive on errors, logging only the first of consecutive failures."""
+                try:
+                    await asyncio.to_thread(step)
+                    failing.discard(name)
+                except Exception:
+                    if name not in failing:
+                        log.exception("Background %s failed; will keep retrying", name)
+                    failing.add(name)
+
             async def _poll_loop():
                 tick = 0
                 while True:
-                    await asyncio.to_thread(ctrl.poll_mirror_once, True)
+                    await _run_step("mirror poll", lambda: ctrl.poll_mirror_once(True))
                     tick += 1
                     if tick % 10 == 0:
-                        ip = await asyncio.to_thread(current_lan_ip)
-                        await asyncio.to_thread(mdns.ensure_registered, ip)
+                        await _run_step("mDNS upkeep", lambda: mdns.ensure_registered(current_lan_ip()))
                     sleep_s = 2.0 if ctrl.state.mode == "netease_mirror" else 4.0
                     await asyncio.sleep(sleep_s)
 
@@ -597,7 +621,7 @@ setInterval(refreshUi, 4000);
     def health(request: Request):
         _require_device_auth(request, effective_device_token)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        st = ctrl.get_state_dict()
+        st = ctrl.get_state_dict(_device_id(request))
         return {
             "ok": True,
             "lan_ip": current_lan_ip(),
@@ -761,10 +785,11 @@ setInterval(refreshUi, 4000);
 
     @app.post("/api/cmd")
     def http_cmd(request: Request, payload: dict[str, Any]):
+        _validate_same_origin_headers(request)
         _require_device_auth(request, effective_device_token)
         validated = _validate_command_payload(payload)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        return ctrl.handle_command(validated)
+        return ctrl.handle_command(validated, _device_id(request))
 
     @app.get("/api/frame/current")
     def frame_current(
@@ -776,7 +801,9 @@ setInterval(refreshUi, 4000);
         _require_device_auth(request, effective_device_token)
         prof = _validate_profile_or_400(profile, fmt)
         ctrl.record_device_activity(request.client.host if request.client else None, "http")
-        raw, frame_hash, ver = ctrl.render_frame_bytes(fmt=fmt, orient=orient, profile=prof.profile_id)
+        raw, frame_hash, ver = ctrl.render_frame_bytes(
+            fmt=fmt, orient=orient, profile=prof.profile_id, device_id=_device_id(request)
+        )
         return Response(
             content=raw,
             media_type="application/octet-stream",
@@ -806,6 +833,7 @@ setInterval(refreshUi, 4000);
                 index=index,
                 profile=prof.profile_id,
                 shelf_ver=shelf_ver,
+                device_id=_device_id(request),
             )
         except StaleShelfError:
             raise HTTPException(status_code=409, detail="Shelf changed")
@@ -831,6 +859,12 @@ setInterval(refreshUi, 4000);
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):
+        # Browsers do not apply CORS to WebSockets, and loopback clients need no device token.
+        try:
+            _validate_same_origin_headers(ws)
+        except HTTPException:
+            await ws.close(code=1008)
+            return
         if effective_device_token:
             client_host = ws.client.host if ws.client else ""
             if not _is_loopback_client(client_host):
@@ -843,7 +877,7 @@ setInterval(refreshUi, 4000);
         hub.add(ws)
         ctrl.record_device_activity(ws.client.host if ws.client else None, "ws")
         try:
-            await ws.send_text(json.dumps(ctrl.get_state_dict(), ensure_ascii=False))
+            await ws.send_text(json.dumps(ctrl.get_state_dict(_device_id(ws)), ensure_ascii=False))
             while True:
                 msg = await ws.receive_text()
                 if len(msg.encode("utf-8", errors="ignore")) > _MAX_WS_MSG_BYTES:
@@ -856,7 +890,7 @@ setInterval(refreshUi, 4000);
                     await ws.send_text(json.dumps({"type": "error", "detail": "Invalid command"}))
                     continue
                 ctrl.record_device_activity(ws.client.host if ws.client else None, "ws")
-                state = await asyncio.to_thread(ctrl.handle_command, data)
+                state = await asyncio.to_thread(ctrl.handle_command, data, _device_id(ws))
                 await ws.send_text(json.dumps(state, ensure_ascii=False))
         except WebSocketDisconnect:
             pass

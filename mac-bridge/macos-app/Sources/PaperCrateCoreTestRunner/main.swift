@@ -22,7 +22,14 @@ private func check(_ cond: Bool, _ msg: String, file: String = #file, line: Int 
     }
 }
 
-private func sendSocketCommand(sockURL: URL, payload: [String: Any]) throws -> [String: Any] {
+/// Answers slowly, like a Keychain prompt waiting for the user.
+private final class SlowSecretStore: SecretBackingStore {
+    func load() -> String? { Thread.sleep(forTimeInterval: 0.3); return "MUSIC_U=slow" }
+    func save(_ value: String) -> Bool { true }
+    func delete() -> Bool { true }
+}
+
+private func sendSocketCommand(sockURL: URL, payload: [String: Any], hangUp: Bool = false) throws -> [String: Any] {
     let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     check(fd >= 0, "socket creation")
     defer { Darwin.close(fd) }
@@ -48,6 +55,8 @@ private func sendSocketCommand(sockURL: URL, payload: [String: Any]) throws -> [
 
     let raw = try JSONSerialization.data(withJSONObject: payload) + Data([0x0A])
     _ = raw.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, raw.count) }
+
+    if hangUp { return [:] }
 
     var resp = Data()
     var buf = [UInt8](repeating: 0, count: 4096)
@@ -142,6 +151,16 @@ func runAllTests() throws {
     }
     print("[PASS] testCredentialSocketServerAuthAndRoundTrip")
 
+    let slowURL = dir.appendingPathComponent("slow.sock")
+    let slowServer = CredentialSocketServer(socketURL: slowURL, adminToken: "secret-tok", store: SlowSecretStore())
+    try slowServer.start()
+    defer { slowServer.stop() }
+    _ = try sendSocketCommand(sockURL: slowURL, payload: ["token": "secret-tok", "op": "get"], hangUp: true)
+    Thread.sleep(forTimeInterval: 0.6)  // Without SO_NOSIGPIPE the late reply terminates this process.
+    let afterHangUp = try sendSocketCommand(sockURL: slowURL, payload: ["token": "secret-tok", "op": "get"])
+    check(afterHangUp["value"] as? String == "MUSIC_U=slow", "server survives a client that hung up")
+    print("[PASS] testCredentialSocketSurvivesClientHangUp")
+
     // 7. Restart backoff & status JSON decoding
     check(BridgeServiceManager.restartDelaySeconds(attemptIndex: 0) == 1.0, "backoff 0")
     check(BridgeServiceManager.restartDelaySeconds(attemptIndex: 1) == 2.0, "backoff 1")
@@ -183,7 +202,7 @@ func runAllTests() throws {
 
 do {
     try runAllTests()
-    print("All 9 PaperCrateCore Swift tests PASSED.")
+    print("All 10 PaperCrateCore Swift tests PASSED.")
 } catch {
     fputs("[FAIL] Unexpected error: \(error)\n", stderr)
     exit(1)

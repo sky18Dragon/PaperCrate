@@ -97,7 +97,8 @@ Binary payload formats (native `1216×684` row-major, `wire_y` from `0..683`, `w
   "album_index": 2,
   "posture": "landscape",
   "battery_pct": 82,
-  "ext_pwr": true
+  "ext_pwr": true,
+  "cmd_id": "5f3a90c1"
 }
 ```
 
@@ -166,4 +167,8 @@ Supported `action` values:
 
 Updated firmware invalidates its preview cache when `state.shelf_ver` changes. Index-based selection commands with an outdated `shelf_ver` return the latest state without committing the selection. Clients may omit the field to use the legacy index behavior.
 
-`battery_pct: null` reports an unknown battery reading. A change in battery percentage or external power advances `frame_ver`.
+`battery_pct: null` reports an unknown battery reading. A change in battery percentage or external power advances `frame_ver`. Battery state is kept per device (by LAN address), so `frame_ver` advances only for the device whose reading changed; compare it for inequality with the last value the same device received.
+
+`cmd_id` is optional: 1–64 characters of `[0-9A-Za-z_-]`, new for every command and unchanged when the client resends it after a transport failure. The bridge runs each recent `cmd_id` once and answers a repeat with the current state. Commands without it are always executed.
+
+Requests to `POST /api/cmd` and `/ws` that carry a browser `Origin` other than the local console are rejected (`403`, or close code `1008`). Device clients do not send `Origin`.
