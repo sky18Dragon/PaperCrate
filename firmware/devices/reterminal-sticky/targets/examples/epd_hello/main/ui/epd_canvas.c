@@ -353,7 +353,7 @@ void epd_canvas_render_status(bool landscape, const char *headline, const char *
     draw_text_wrapped(landscape, margin, h - 38, "HOLD UP+DOWN 2S FOR WIFI SETUP", 2, 0, tw, 20, 1);
 }
 
-void epd_canvas_render_sleep(bool landscape)
+static void render_sleep(bool landscape)
 {
     memset(s_gray4, 0xFF, BSP_EPD_GRAY4_FRAME_BYTES);
     memset(s_mono_curr, 0xFF, BSP_EPD_FRAME_BYTES);
@@ -384,25 +384,15 @@ void epd_canvas_overlay_offline(bool landscape)
     const int bw = 124;
     const int bh = 30;
 
-    if (landscape) {
-        /* Landscape (800x480): replace top-left PLAYING/PAUSED badge (x=456..558, y=20..50)
-         * while keeping right-aligned track counter (x>=695) and cover/divider intact. */
-        fill_rect(true, 456, 18, 184, 34, 3);
-        const int bx = 456;
-        const int by = 20;
-        draw_rect(true, bx, by, bw, bh, 2, 0);
-        draw_offline_icon(true, bx + 12, by + 10, 0);
-        draw_text(true, bx + 30, by + 8, "OFFLINE", 2, 0, 90);
-    } else {
-        /* Portrait (480x800): replace left prompt ("横置放入播放", x=24..120) inside
-         * the bottom black status bar (y=752..800), leaving right battery indicator (x>=380) intact. */
-        fill_rect(false, 16, 756, 336, 40, 0);
-        const int bx = 24;
-        const int by = 761;
-        draw_rect(false, bx, by, bw, bh, 2, 3);
-        draw_offline_icon(false, bx + 12, by + 10, 3);
-        draw_text(false, bx + 30, by + 8, "OFFLINE", 2, 3, 90);
-    }
+    /* Landscape (800x480) Cover Flow shelf: empty top-left band above the far-left wing.
+     * Portrait (480x800) now-playing card: replace the PLAYING/PAUSED badge below the jewel case
+     * (x=24.., y=484..514) while keeping the right-aligned track counter intact. */
+    const int bx = 24;
+    const int by = landscape ? 12 : 484;
+    fill_rect(landscape, bx, by - 2, 184, 34, 3);
+    draw_rect(landscape, bx, by, bw, bh, 2, 0);
+    draw_offline_icon(landscape, bx + 12, by + 10, 0);
+    draw_text(landscape, bx + 30, by + 8, "OFFLINE", 2, 0, 90);
 }
 
 bool epd_canvas_is_panel_gray4(void)
@@ -459,6 +449,14 @@ esp_err_t epd_canvas_present_gray4(void)
         s_has_prev = false;
     }
     return err;
+}
+
+esp_err_t epd_canvas_show_sleep(bool landscape)
+{
+    render_sleep(landscape);
+    /* The fast path seeds "previous" from s_gray4, which now holds the sleep screen rather than
+     * the panel content, so a gray4 panel needs a gray4 update. */
+    return s_panel_is_gray4 ? epd_canvas_present_gray4() : epd_canvas_present_fast();
 }
 
 esp_err_t epd_canvas_blit_raw_mono(const uint8_t *mono_48k, bool full)

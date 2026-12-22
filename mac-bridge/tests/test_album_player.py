@@ -103,3 +103,14 @@ def test_failed_afplay_notifies_and_advances(tmp_path, monkeypatch):
     assert player.start_album([TrackItem("1", "First", ""), TrackItem("2", "Second", "")])
     assert finished.wait(timeout=2)
     assert events == [(0, True), (0, False), (1, True), (1, False)]
+
+
+def test_play_track_rejects_out_of_range_without_restarting():
+    player = AlbumPlayer(resolve_url=lambda tid: None)
+    assert player.play_track(0) is False  # no album loaded
+    with player._lock:
+        player._tracks = [TrackItem(id="1", name="A", artist="X"), TrackItem(id="2", name="B", artist="X")]
+        gen = player._generation
+    assert player.play_track(5) is False
+    assert player.play_track(-1) is False
+    assert player._generation == gen and player.track_index == 0

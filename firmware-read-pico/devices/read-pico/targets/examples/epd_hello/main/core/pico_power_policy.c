@@ -84,10 +84,10 @@ uint32_t pico_power_policy_health_interval_ms(const pico_power_policy_t *p,
         return PICO_HEALTH_POLL_ACTIVE_MS;
     }
 
-    if (posture == POSTURE_LANDSCAPE) {
-        return PICO_HEALTH_POLL_LANDSCAPE_MS;
+    if (posture == PICO_PLAY_POSTURE) {
+        return PICO_HEALTH_POLL_PLAYING_MS;
     }
-    return PICO_HEALTH_POLL_PORTRAIT_MS;
+    return PICO_HEALTH_POLL_SHELF_MS;
 }
 
 bool pico_power_policy_should_auto_sleep(const pico_power_policy_t *p,
@@ -100,10 +100,10 @@ bool pico_power_policy_should_auto_sleep(const pico_power_policy_t *p,
     if (!p || ext_power || !had_first_frame || interaction_active) {
         return false;
     }
-    if (posture != POSTURE_PORTRAIT) {
+    if (posture != PICO_SHELF_POSTURE) {
         return false;
     }
-    return p->idle_ms >= PICO_PORTRAIT_IDLE_SLEEP_MS;
+    return p->idle_ms >= PICO_SHELF_IDLE_SLEEP_MS;
 #else
     (void)p;
     (void)posture;
@@ -112,4 +112,28 @@ bool pico_power_policy_should_auto_sleep(const pico_power_policy_t *p,
     (void)interaction_active;
     return false;
 #endif
+}
+
+uint8_t pico_power_policy_battery_level(uint8_t soc_pct)
+{
+    const unsigned step = 100U / PICO_BATT_LEVELS;
+    unsigned soc = soc_pct > 100U ? 100U : soc_pct;
+    unsigned level = (soc + step - 1U) / step;
+    return (uint8_t)(level < 1U ? 1U : level);
+}
+
+bool pico_power_policy_should_report_battery(int reported_soc,
+                                             bool reported_ext_power,
+                                             bool battery_valid,
+                                             uint8_t soc_pct,
+                                             bool ext_power)
+{
+    if (ext_power != reported_ext_power) return true;
+    if (!battery_valid) return reported_soc >= 0;
+    if (reported_soc < 0) return true;
+    int diff = (int)soc_pct - reported_soc;
+    if (diff < 0) diff = -diff;
+    return diff >= PICO_BATT_HYSTERESIS_PCT &&
+           pico_power_policy_battery_level(soc_pct) !=
+               pico_power_policy_battery_level((uint8_t)reported_soc);
 }

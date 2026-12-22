@@ -24,12 +24,21 @@ extern "C" {
 #define PICO_LOOP_ACTIVE_MS             50U
 #define PICO_LOOP_IDLE_MS               100U
 #define PICO_HEALTH_POLL_ACTIVE_MS      2000U
-#define PICO_HEALTH_POLL_LANDSCAPE_MS   5000U
-#define PICO_HEALTH_POLL_PORTRAIT_MS    15000U
+#define PICO_HEALTH_POLL_PLAYING_MS     5000U
+#define PICO_HEALTH_POLL_SHELF_MS       15000U
 #define PICO_OFFLINE_BACKOFF_MIN_MS     5000U
 #define PICO_OFFLINE_BACKOFF_MAX_MS     30000U
-#define PICO_PORTRAIT_IDLE_SLEEP_MS     300000U
+#define PICO_SHELF_IDLE_SLEEP_MS        300000U
 #define PICO_ACCEL_MOTION_DELTA_MG      150
+
+/* Posture roles (shared with Sticky): landscape = record shelf, portrait = now playing. */
+#define PICO_SHELF_POSTURE              POSTURE_LANDSCAPE
+#define PICO_PLAY_POSTURE               POSTURE_PORTRAIT
+
+/* Battery glyph has no percentage label: SoC is reported to the bridge only when the
+ * 5-step icon level (20% each) changes, with 2% hysteresis against gauge jitter. */
+#define PICO_BATT_LEVELS                5U
+#define PICO_BATT_HYSTERESIS_PCT        2
 
 typedef struct {
     uint32_t idle_ms;
@@ -53,6 +62,16 @@ bool pico_power_policy_should_auto_sleep(const pico_power_policy_t *p,
                                          bool ext_power,
                                          bool had_first_frame,
                                          bool interaction_active);
+
+/* 1..PICO_BATT_LEVELS icon level for a 0..100 SoC (81-100% -> 5, 0-20% -> 1). */
+uint8_t pico_power_policy_battery_level(uint8_t soc_pct);
+
+/* reported_soc < 0 means nothing (or an invalid reading) was reported last. */
+bool pico_power_policy_should_report_battery(int reported_soc,
+                                             bool reported_ext_power,
+                                             bool battery_valid,
+                                             uint8_t soc_pct,
+                                             bool ext_power);
 
 #ifdef __cplusplus
 }

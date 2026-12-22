@@ -8,6 +8,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -20,12 +21,18 @@ static const char *TAG = "sticky_power";
 #define STICKY_PIN_IMU_INT   7
 
 #define KEY_AI_HOLD_MS       2000U
+#define KEY_MIN_PRESS_MS     30U
 
+/* Hold time comes from timestamps, never from summed main-loop deltas: a loop stalled on HTTP
+ * or an e-paper refresh must not turn a short press into a 2 s hold. The ISR stamps the press
+ * edge and latches it, so a press released entirely during such a stall is still reported. */
 typedef struct {
     int pin;
     bool prev_down;
     bool long_fired;
-    uint32_t down_ms;
+    uint32_t down_since_ms;
+    volatile bool press_latched;     /* set by ISR on a press edge, cleared by the poller */
+    volatile uint32_t isr_down_ms;   /* written by ISR only while press_latched is false */
 } key_state_t;
 
 static key_state_t s_keys[3] = {
@@ -38,9 +45,18 @@ static TaskHandle_t s_key_notify_task;
 static uint32_t s_key_notify_bit;
 static bool s_key_irq_attached;
 
+static inline uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 static void IRAM_ATTR key_gpio_isr(void *arg)
 {
-    (void)arg;
+    key_state_t *key = (key_state_t *)arg;
+    if (key && !key->press_latched && gpio_get_level(key->pin) == 0) {
+        key->isr_down_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        key->press_latched = true;
+    }
     TaskHandle_t task = s_key_notify_task;
     uint32_t bit = s_key_notify_bit;
     if (task && bit) {
@@ -126,7 +142,7 @@ esp_err_t sticky_power_register_key_notify(TaskHandle_t notify_task, uint32_t no
     if (!s_key_irq_attached) {
         for (int i = 0; i < 3; i++) {
             gpio_set_intr_type(s_keys[i].pin, GPIO_INTR_ANYEDGE);
-            gpio_isr_handler_add(s_keys[i].pin, key_gpio_isr, NULL);
+            gpio_isr_handler_add(s_keys[i].pin, key_gpio_isr, &s_keys[i]);
         }
         s_key_irq_attached = true;
     }
@@ -153,47 +169,56 @@ bool sticky_keys_any_down(void)
     return false;
 }
 
-sticky_key_event_t sticky_keys_poll(uint32_t dt_ms)
+sticky_key_event_t sticky_keys_poll(void)
 {
-    static uint32_t combo_ms;
     static bool combo_fired;
+    const uint32_t now = now_ms();
+    sticky_key_event_t evt = KEY_EVT_NONE;
 
-    bool up_down = (gpio_get_level(BSP_PIN_KEY_UP) == 0) && (gpio_get_level(BSP_PIN_KEY_DOWN) == 0);
-    if (up_down) {
-        combo_ms += dt_ms;
-        if (!combo_fired && combo_ms >= KEY_AI_HOLD_MS) {
+    for (int i = 0; i < 3; i++) {
+        key_state_t *k = &s_keys[i];
+        bool down = (gpio_get_level(k->pin) == 0);
+        if (down) {
+            if (!k->prev_down) {
+                /* Prefer the ISR press timestamp: it is the real press time even after a stall. */
+                k->down_since_ms = k->press_latched ? k->isr_down_ms : now;
+                k->long_fired = false;
+            }
+            k->press_latched = false;
+            if (i == 0 && !k->long_fired && (uint32_t)(now - k->down_since_ms) >= KEY_AI_HOLD_MS) {
+                k->long_fired = true;
+                evt = KEY_EVT_AI_LONG_2S;
+            }
+        } else if (k->prev_down) {
+            k->press_latched = false;  /* drop release-bounce edges */
+            if (!k->long_fired && (uint32_t)(now - k->down_since_ms) >= KEY_MIN_PRESS_MS) {
+                if (i == 0) evt = KEY_EVT_AI_SHORT;
+                else if (i == 1) evt = KEY_EVT_UP_SHORT;
+                else evt = KEY_EVT_DOWN_SHORT;
+            }
+            k->long_fired = false;
+        } else if (k->press_latched) {
+            /* Pressed and released while the main loop was blocked: report it as a short press. */
+            k->press_latched = false;
+            if (i == 0) evt = KEY_EVT_AI_SHORT;
+            else if (i == 1) evt = KEY_EVT_UP_SHORT;
+            else evt = KEY_EVT_DOWN_SHORT;
+        }
+        k->prev_down = down;
+    }
+
+    /* UP + DOWN combo: measured from the moment both keys were down. */
+    if (s_keys[1].prev_down && s_keys[2].prev_down) {
+        uint32_t both_since = s_keys[1].down_since_ms;
+        if ((int32_t)(s_keys[2].down_since_ms - both_since) > 0) both_since = s_keys[2].down_since_ms;
+        if (!combo_fired && (uint32_t)(now - both_since) >= KEY_AI_HOLD_MS) {
             combo_fired = true;
             s_keys[1].long_fired = true;
             s_keys[2].long_fired = true;
             return KEY_EVT_UP_DOWN_HOLD_2S;
         }
     } else {
-        combo_ms = 0;
         combo_fired = false;
-    }
-
-    sticky_key_event_t evt = KEY_EVT_NONE;
-    for (int i = 0; i < 3; i++) {
-        bool down = (gpio_get_level(s_keys[i].pin) == 0);
-        if (down) {
-            s_keys[i].down_ms += dt_ms;
-            if (i == 0 && !s_keys[i].long_fired && s_keys[i].down_ms >= KEY_AI_HOLD_MS) {
-                s_keys[i].long_fired = true;
-                evt = KEY_EVT_AI_LONG_2S;
-            }
-        } else if (s_keys[i].prev_down) {
-            if (!s_keys[i].long_fired && s_keys[i].down_ms >= 30) {
-                if (i == 0) evt = KEY_EVT_AI_SHORT;
-                else if (i == 1) evt = KEY_EVT_UP_SHORT;
-                else if (i == 2) evt = KEY_EVT_DOWN_SHORT;
-            }
-            s_keys[i].down_ms = 0;
-            s_keys[i].long_fired = false;
-        } else {
-            s_keys[i].down_ms = 0;
-            s_keys[i].long_fired = false;
-        }
-        s_keys[i].prev_down = down;
     }
     return evt;
 }
@@ -247,5 +272,8 @@ void sticky_enter_deep_sleep(bool enable_imu_wake)
              (unsigned long long)ext1_mask, (int)enable_imu_wake);
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(30));
+    /* Automatic light sleep leaves its timer wakeup armed, which would end deep sleep at once. Disarm it
+     * after the last blocking call, because every idle period arms it again. */
+    (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     esp_deep_sleep_start();
 }

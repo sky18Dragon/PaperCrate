@@ -9,6 +9,7 @@ import os
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -46,6 +47,7 @@ from .credential_store import (
 from .epd_renderer import (
     DEFAULT_PROFILE,
     DISPLAY_PROFILES,
+    NOW_PLAYING_ROWS,
     RenderModel,
     get_display_profile,
     render_bsp_payload,
@@ -55,6 +57,8 @@ from .epd_renderer import (
 from .media_mirror import MediaMirror
 
 log = logging.getLogger("papercrate.controller")
+
+_RECENT_COMMANDS_MAX = 64
 
 
 def _is_safe_cover_url(url: str) -> bool:
@@ -88,6 +92,11 @@ def _neighbor_album_indices(idx: int, count: int) -> tuple[list[int], list[int]]
     return [(idx - 1) % count, (idx - 2) % count], [(idx + 1) % count, (idx + 2) % count]
 
 
+def _wants_coverflow_neighbors(orient: str) -> bool:
+    """Every profile renders its Cover Flow record shelf (with neighbour sleeves) in landscape."""
+    return orient == "landscape"
+
+
 @dataclass
 class AlbumEntry:
     id: str
@@ -118,6 +127,21 @@ class PlaybackState:
     shelf_ver: int = field(default_factory=lambda: secrets.randbelow(1 << 30) + 1)
 
 
+@dataclass
+class _DeviceTelemetry:
+    posture: str | None = None
+    battery_pct: int | None = None
+    ext_pwr: bool | None = None
+    frame_rev: int = 0  # Advances when a value drawn on this device's frame changes.
+
+
+@dataclass(eq=False)
+class _PendingSelection:
+    """Album selection still loading; play/pause received meanwhile updates autoplay."""
+
+    autoplay: bool
+
+
 class StaleShelfError(ValueError):
     pass
 
@@ -128,11 +152,16 @@ class NcmClient:
     def __init__(self, base_url: str = NCM_API_URL) -> None:
         self.base_url = base_url.rstrip("/")
 
+    @staticmethod
+    def _client(timeout_s: float) -> httpx.Client:
+        # The API is local and requests carry the account cookie: never route them through a system proxy.
+        return httpx.Client(timeout=timeout_s, trust_env=False)
+
     def wait_ready(self, timeout_s: float = 6.0) -> bool:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             try:
-                with httpx.Client(timeout=1.0) as c:
+                with self._client(1.0) as c:
                     r = c.get(f"{self.base_url}/health")
                     if r.status_code == 200:
                         return True
@@ -145,19 +174,19 @@ class NcmClient:
         return {"X-NCM-Cookie": cookie} if cookie else {}
 
     def qr_start(self) -> dict[str, Any]:
-        with httpx.Client(timeout=10.0) as c:
+        with self._client(10.0) as c:
             r = c.get(f"{self.base_url}/qr/start")
             r.raise_for_status()
             return r.json()
 
     def qr_check(self, key: str) -> dict[str, Any]:
-        with httpx.Client(timeout=10.0) as c:
+        with self._client(10.0) as c:
             r = c.get(f"{self.base_url}/qr/check", params={"key": key})
             r.raise_for_status()
             return r.json()
 
     def get_crate(self, cookie: str, limit: int = 30) -> list[AlbumEntry]:
-        with httpx.Client(timeout=12.0) as c:
+        with self._client(12.0) as c:
             r = c.get(f"{self.base_url}/crate", params={"limit": limit}, headers=self._headers(cookie))
             r.raise_for_status()
             return [
@@ -173,7 +202,7 @@ class NcmClient:
             ]
 
     def get_album(self, album_id: str, cookie: str | None = None) -> tuple[AlbumEntry, list[TrackItem]]:
-        with httpx.Client(timeout=12.0) as c:
+        with self._client(12.0) as c:
             r = c.get(f"{self.base_url}/album/{album_id}", headers=self._headers(cookie))
             r.raise_for_status()
             data = r.json()
@@ -198,7 +227,7 @@ class NcmClient:
             return album, tracks
 
     def get_song_url(self, song_id: str, cookie: str | None = None) -> tuple[str, str] | None:
-        with httpx.Client(timeout=12.0) as c:
+        with self._client(12.0) as c:
             r = c.get(f"{self.base_url}/song/url", params={"id": song_id}, headers=self._headers(cookie))
             if r.status_code != 200:
                 return None
@@ -240,6 +269,7 @@ class PaperCrateController:
                 socket_path=Path(CRED_SOCKET_PATH),
                 admin_token=ADMIN_TOKEN,
                 fallback_store=FileCredentialStore(self.cookie_file),
+                pending_store=FileCredentialStore(self.cookie_file.with_name("cookie.pending.json")),
             )
             migrate_legacy_cookie_if_needed(
                 target_store=self._credential_store,
@@ -272,10 +302,15 @@ class PaperCrateController:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
 
         self.shelves: dict[str, list[AlbumEntry]] = {"crate": []}
+        self._shelf_cookie: str | None = None
+        self._shelf_refresh_needed = True
         self.state = PlaybackState()
         self._current_cover: bytes | None = None
         self._loaded_album_id: str = ""
-        self._device_telemetry: dict[str, Any] = {}
+        self._device_telemetry: dict[str, _DeviceTelemetry] = {}
+        self._last_telemetry = _DeviceTelemetry()
+        self._selection: _PendingSelection | None = None
+        self._recent_commands: OrderedDict[str, None] = OrderedDict()
         self._ws_clients_count: int = 0
         self._last_device_seen_wall: float | None = None
         self._last_device_seen_mono: float | None = None
@@ -305,6 +340,7 @@ class PaperCrateController:
     def logout(self) -> dict[str, Any]:
         with self._lock:
             self._cookie = ""
+            self._selection = None
             if self.state.mode == "album_player":
                 self.player.stop()
                 self.state.mode = "idle"
@@ -338,9 +374,41 @@ class PaperCrateController:
             except Exception:
                 pass
 
-    def get_state_dict(self) -> dict[str, Any]:
+    def get_state_dict(self, device_id: str | None = None) -> dict[str, Any]:
         with self._lock:
-            return asdict(self.state)
+            state = asdict(self.state)
+            state["frame_ver"] = self._frame_ver_locked(device_id)
+            return state
+
+    def _frame_ver_locked(self, device_id: str | None) -> int:
+        """Shared revision plus the device's own telemetry revision (all devices for local viewers)."""
+        if device_id is None:
+            return self.state.frame_ver + sum(t.frame_rev for t in self._device_telemetry.values())
+        telemetry = self._device_telemetry.get(device_id)
+        return self.state.frame_ver + (telemetry.frame_rev if telemetry else 0)
+
+    def _telemetry_locked(self, device_id: str | None) -> _DeviceTelemetry:
+        if device_id is None:
+            return self._last_telemetry
+        return self._device_telemetry.get(device_id) or _DeviceTelemetry()
+
+    def _update_telemetry(self, cmd: dict[str, Any], device_id: str | None) -> None:
+        if not any(key in cmd for key in ("posture", "battery_pct", "ext_pwr")):
+            return
+        with self._lock:
+            telemetry = self._device_telemetry.setdefault(device_id or "", _DeviceTelemetry())
+            self._last_telemetry = telemetry
+            before = (telemetry.battery_pct, bool(telemetry.ext_pwr))
+            for key in ("posture", "battery_pct", "ext_pwr"):
+                if key in cmd:
+                    setattr(telemetry, key, cmd[key])
+            if "battery_pct" not in cmd and "ext_pwr" in cmd and "posture" in cmd:
+                telemetry.battery_pct = None  # Older Pico firmware omits invalid PMU readings.
+            changed = before != (telemetry.battery_pct, bool(telemetry.ext_pwr))
+            if changed:
+                telemetry.frame_rev += 1
+        if changed:
+            self._emit_state()
 
     def get_language(self) -> str:
         with self._lock:
@@ -406,9 +474,9 @@ class PaperCrateController:
                 "last_seen_epoch": self._last_device_seen_wall,
                 "last_client_ip": self._last_device_ip or None,
                 "transport": self._last_device_transport or None,
-                "posture": self._device_telemetry.get("posture"),
-                "battery_pct": self._device_telemetry.get("battery_pct"),
-                "ext_pwr": self._device_telemetry.get("ext_pwr"),
+                "posture": self._last_telemetry.posture,
+                "battery_pct": self._last_telemetry.battery_pct,
+                "ext_pwr": self._last_telemetry.ext_pwr,
             }
 
     def get_mirror_status(self) -> dict[str, Any]:
@@ -430,11 +498,7 @@ class PaperCrateController:
         setter = getattr(self.mirror, "set_enabled", None)
         if callable(setter):
             cap = setter(enabled)
-            with self._lock:
-                reset = not enabled and self.state.mode == "netease_mirror"
-                if reset:
-                    self._restore_idle_album_locked()
-            if reset:
+            if not enabled and self._leave_mirror():
                 self._emit_state()
             return cap.as_dict() if hasattr(cap, "as_dict") else self.get_mirror_status()
         return self.get_mirror_status()
@@ -488,34 +552,63 @@ class PaperCrateController:
                     results[i] = None
         return tuple(results)
 
+    @property
+    def shelf_refresh_needed(self) -> bool:
+        """True until a refresh completes without upstream failures."""
+        with self._lock:
+            return self._shelf_refresh_needed
+
+    def _keep_shelf_locked(self, cookie: str) -> bool:
+        """Decide whether a failed refresh must leave the current shelf untouched."""
+        self._shelf_refresh_needed = True
+        return bool(self.shelves["crate"]) and self._shelf_cookie == cookie
+
     def refresh_shelves(self) -> dict[str, int]:
+        with self._lock:
+            cookie = self._cookie
         crate: list[AlbumEntry] = []
-        if self._cookie:
+        failed = False
+        if cookie:
             try:
-                crate = self.ncm.get_crate(self._cookie)
-            except Exception:
-                crate = []
+                crate = self.ncm.get_crate(cookie)
+            except Exception as exc:
+                log.warning("Shelf refresh failed: %s", type(exc).__name__)
+                failed = True
+                with self._lock:
+                    if self._cookie != cookie or self._keep_shelf_locked(cookie):
+                        return {"crate": len(self.shelves["crate"])}
 
         if not crate:
             for aid in DEFAULT_FALLBACK_ALBUM_IDS:
                 try:
-                    album, _ = self.ncm.get_album(aid, self._cookie)
+                    album, _ = self.ncm.get_album(aid, cookie)
                     crate.append(album)
                 except Exception:
-                    continue
+                    failed = True
 
         if crate and crate[0].publish_time == 0:
             try:
-                full_first, tracks = self.ncm.get_album(crate[0].id, self._cookie)
+                full_first, tracks = self.ncm.get_album(crate[0].id, cookie)
                 crate[0].publish_time = full_first.publish_time
                 if full_first.track_count or tracks:
                     crate[0].track_count = full_first.track_count or len(tracks)
             except Exception:
                 pass
 
+        # Warm the idle cover outside the lock so a slow CDN cannot stall state readers.
         with self._lock:
+            idle_album_id = self.state.album_id
+        idle_album = next((a for a in crate if a.id == idle_album_id), crate[0] if crate else None)
+        covers = {idle_album.id: self._fetch_cover_bytes(idle_album)} if idle_album else {}
+
+        with self._lock:
+            # Discard results of a session that logged in or out while this refresh was in flight.
+            if self._cookie != cookie or (failed and self._keep_shelf_locked(cookie)):
+                return {"crate": len(self.shelves["crate"])}
             changed = self.shelves["crate"] != crate
             self.shelves["crate"] = crate
+            self._shelf_cookie = cookie
+            self._shelf_refresh_needed = failed
             self.state.shelf = "crate"
             self.state.album_count = len(crate)
             self.state.album_index = self._find_album_index_locked(self.state.album_id)
@@ -523,7 +616,7 @@ class PaperCrateController:
                 self.state.shelf_ver = self.state.shelf_ver % 2_147_483_647 + 1
                 self.state.frame_ver += 1
             if self.state.mode == "idle" and changed:
-                self._restore_idle_album_locked()
+                self._restore_idle_album_locked(covers)
         self._emit_state()
         return {"crate": len(crate)}
 
@@ -558,6 +651,12 @@ class PaperCrateController:
             self.state.artist = tracks[idx].artist
         self.state.frame_ver += 1
 
+    def _up_next_titles_locked(self) -> tuple[str, ...]:
+        if self.state.mode != "album_player" or not self._loaded_album_id or self._loaded_album_id != self.state.album_id:
+            return ()
+        start = self.state.track_index + 1
+        return tuple(t.name for t in self.player.tracks[start : start + NOW_PLAYING_ROWS])
+
     def _on_player_track_change(self, track_idx: int, playing: bool) -> None:
         with self._lock:
             if self.state.mode != "album_player":
@@ -574,12 +673,27 @@ class PaperCrateController:
     def _find_album_index_locked(self, album_id: str) -> int:
         return next((i for i, entry in enumerate(self.shelves["crate"]) if entry.id == album_id), -1)
 
-    def _restore_idle_album_locked(self) -> None:
-        items = self.shelves["crate"]
+    def _idle_album_index_locked(self) -> int:
         idx = self._find_album_index_locked(self.state.album_id)
-        if idx < 0 and items:
-            idx = 0
-        album = items[idx] if idx >= 0 else None
+        return 0 if idx < 0 and self.shelves["crate"] else idx
+
+    def _leave_mirror(self) -> bool:
+        """Return from mirroring to the shelf, fetching the cover without holding the lock."""
+        covers: dict[str, bytes | None] = {}
+        while True:
+            with self._lock:
+                if self.state.mode != "netease_mirror":
+                    return False
+                idx = self._idle_album_index_locked()
+                album = self.shelves["crate"][idx] if idx >= 0 else None
+                if album is None or album.id in covers:
+                    self._restore_idle_album_locked(covers)
+                    return True
+            covers[album.id] = self._fetch_cover_bytes(album)
+
+    def _restore_idle_album_locked(self, covers: dict[str, bytes | None]) -> None:
+        idx = self._idle_album_index_locked()
+        album = self.shelves["crate"][idx] if idx >= 0 else None
         self.state.mode = "idle"
         self.state.playing = False
         self.state.album_index = idx
@@ -591,7 +705,7 @@ class PaperCrateController:
         self.state.track_count = album.track_count if album else 0
         self.state.publish_time = album.publish_time if album else 0
         self._loaded_album_id = ""
-        self._current_cover = self._fetch_cover_bytes(album) if album else None
+        self._current_cover = covers.get(album.id) if album else None
         self.state.cover_hash = self._hash_bytes(self._current_cover)
         self.state.frame_ver += 1
 
@@ -604,6 +718,7 @@ class PaperCrateController:
                 return self.get_state_dict()
             idx = index % len(items)
             album = items[idx]
+            selection = self._selection = _PendingSelection(autoplay)
 
         try:
             full_album, tracks = self.ncm.get_album(album.id, self._cookie)
@@ -614,6 +729,10 @@ class PaperCrateController:
         cover = self._fetch_cover_bytes(full_album)
         snap = self.mirror.get_snapshot() if autoplay else None
         with self._lock:
+            if self._selection is not selection:
+                return self.get_state_dict()  # A newer selection or a logout superseded this one.
+            self._selection = None
+            autoplay = selection.autoplay
             idx = self._find_album_index_locked(album.id)
             if idx < 0 or (shelf_ver is not None and shelf_ver != self.state.shelf_ver):
                 return self.get_state_dict()
@@ -657,6 +776,7 @@ class PaperCrateController:
         else:
             snap = self.mirror.get_snapshot()
 
+        source_gone = False
         with self._lock:
             mirroring = self.state.mode == "netease_mirror"
             if snap is None:
@@ -670,7 +790,7 @@ class PaperCrateController:
             if snap is None or not snap.active_netease:
                 if not mirroring:
                     return
-                self._restore_idle_album_locked()
+                source_gone = True
             elif mirroring or snap.playing:
                 track_changed = not mirroring or (
                     self.state.track_title, self.state.artist, self.state.album_name
@@ -696,36 +816,46 @@ class PaperCrateController:
                 self.state.frame_ver += 1
             else:
                 return
+        if source_gone and not self._leave_mirror():
+            return
         self._emit_state()
 
-    def handle_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
+    def handle_command(self, cmd: dict[str, Any], device_id: str | None = None) -> dict[str, Any]:
+        cmd_id = str(cmd.get("cmd_id") or "")
+        if cmd_id:
+            with self._lock:
+                if cmd_id in self._recent_commands:
+                    return self.get_state_dict(device_id)  # Client retry of a command already accepted.
+                self._recent_commands[cmd_id] = None
+                if len(self._recent_commands) > _RECENT_COMMANDS_MAX:
+                    self._recent_commands.popitem(last=False)
+        try:
+            self._update_telemetry(cmd, device_id)
+            self._run_action(cmd)
+        except Exception:
+            with self._lock:
+                self._recent_commands.pop(cmd_id, None)
+            raise
+        return self.get_state_dict(device_id)
+
+    def _run_action(self, cmd: dict[str, Any]) -> dict[str, Any]:
         action = str(cmd.get("action") or "")
         shelf_ver = cmd.get("shelf_ver")
-        frame_changed = False
-        if "posture" in cmd or "battery_pct" in cmd or "ext_pwr" in cmd:
-            with self._lock:
-                telemetry = self._device_telemetry
-                before = (telemetry.get("battery_pct"), bool(telemetry.get("ext_pwr")))
-                for key in ("posture", "battery_pct", "ext_pwr"):
-                    if key in cmd:
-                        telemetry[key] = cmd[key]
-                if "battery_pct" not in cmd and "ext_pwr" in cmd and "posture" in cmd:
-                    telemetry["battery_pct"] = None  # Older Pico firmware omits invalid PMU readings.
-                frame_changed = before != (telemetry.get("battery_pct"), bool(telemetry.get("ext_pwr")))
-                if frame_changed:
-                    self.state.frame_ver += 1
-        if frame_changed:
-            self._emit_state()
-
         if action in ("heartbeat", "switch_shelf"):
             return self.get_state_dict()
 
         if action == "select_album":
             index = int(cmd.get("album_index", 0))
-            autoplay = cmd.get("posture") != "portrait"
+            # Current Sticky / Read Pico firmware sends an explicit autoplay flag; older
+            # firmware falls back to the legacy "landscape plays, portrait cues" posture rule.
+            autoplay = cmd["autoplay"] if "autoplay" in cmd else cmd.get("posture") != "portrait"
             return self.select_album("crate", index, autoplay=autoplay, shelf_ver=shelf_ver)
 
         if action in ("play", "pause", "next_track", "prev_track"):
+            if action in ("play", "pause"):
+                with self._lock:
+                    if self._selection is not None:
+                        self._selection.autoplay = action == "play"
             mode = self.state.mode
             if mode == "netease_mirror":
                 ok = self.mirror.send_command(action)
@@ -779,6 +909,27 @@ class PaperCrateController:
             if action in ("next_track", "prev_track") and self.shelves.get("crate"):
                 return self.select_album("crate", max(0, self.state.album_index), autoplay=True)
 
+        if action == "play_track":
+            # Portrait "Up Next" tap: only honoured for the album the device is looking at.
+            try:
+                track_index = int(cmd["track_index"])
+                album_index = int(cmd.get("album_index", self.state.album_index))
+            except (KeyError, TypeError, ValueError):
+                return self.get_state_dict()
+            with self._lock:
+                current = (
+                    self.state.mode == "album_player"
+                    and album_index == self.state.album_index
+                    and (shelf_ver is None or shelf_ver == self.state.shelf_ver)
+                    and bool(self._loaded_album_id)
+                    and self._loaded_album_id == self.state.album_id
+                )
+            if current and self.player.play_track(track_index):
+                with self._lock:
+                    self._sync_player_track_locked()
+                self._emit_state()
+            return self.get_state_dict()
+
         return self.get_state_dict()
 
     def build_render_model(
@@ -786,6 +937,7 @@ class PaperCrateController:
         shelf_kind: str | None = None,
         index: int | None = None,
         include_neighbors: bool = True,
+        device_id: str | None = None,
     ) -> RenderModel:
         center_album: AlbumEntry | None = None
         prev_albums: list[AlbumEntry] = []
@@ -793,9 +945,9 @@ class PaperCrateController:
 
         with self._lock:
             lang = self._language
-            raw_batt = self._device_telemetry.get("battery_pct")
-            batt_pct = int(raw_batt) if raw_batt is not None else None
-            ext_pwr = bool(self._device_telemetry.get("ext_pwr", False))
+            telemetry = self._telemetry_locked(device_id)
+            batt_pct = telemetry.battery_pct
+            ext_pwr = bool(telemetry.ext_pwr)
             shelf_label = "私人唱片架" if lang == "zh" else "Personal Crate"
             items = list(self.shelves.get("crate", []))
 
@@ -847,6 +999,7 @@ class PaperCrateController:
                     battery_pct=batt_pct,
                     ext_power=ext_pwr,
                     cover_bytes=self._current_cover,
+                    up_next=self._up_next_titles_locked(),
                     language=lang,
                 )
 
@@ -882,16 +1035,18 @@ class PaperCrateController:
         index: int | None = None,
         profile: str = DEFAULT_PROFILE,
         shelf_ver: int | None = None,
+        device_id: str | None = None,
     ) -> tuple[bytes, str, int]:
         prof = validate_profile_format(profile, fmt)
         with self._lock:
             if shelf_ver is not None and shelf_ver != self.state.shelf_ver:
                 raise StaleShelfError()
-            frame_ver = self.state.frame_ver
+            frame_ver = self._frame_ver_locked(device_id)
         model = self.build_render_model(
             shelf_kind=shelf_kind,
             index=index,
-            include_neighbors=(orient == "portrait" and prof.profile_id == DEFAULT_PROFILE),
+            include_neighbors=_wants_coverflow_neighbors(orient),
+            device_id=device_id,
         )
         payload = render_bsp_payload(model, orient=orient, fmt=fmt, profile=prof.profile_id)
         return payload, self._hash_bytes(payload), frame_ver
@@ -906,7 +1061,7 @@ class PaperCrateController:
         effective_fmt = fmt or prof.default_fmt
         validate_profile_format(profile, effective_fmt)
         model = self.build_render_model(
-            include_neighbors=(orient == "portrait" and prof.profile_id == DEFAULT_PROFILE),
+            include_neighbors=_wants_coverflow_neighbors(orient),
         )
         img = render_card_image(model, orient=orient, fmt=effective_fmt, profile=prof.profile_id)
         buf = io.BytesIO()

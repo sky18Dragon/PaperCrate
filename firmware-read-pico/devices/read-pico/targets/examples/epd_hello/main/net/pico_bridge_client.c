@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "mini_json.h"
 
 static const char *TAG = "pico_bridge";
@@ -83,6 +84,8 @@ static void parse_state_json(const char *json, pico_bridge_state_t *out, bool ch
     mini_json_get_string(json, "shelf", out->shelf, sizeof(out->shelf));
     mini_json_get_int(json, "album_index", &out->album_index);
     mini_json_get_int(json, "album_count", &out->album_count);
+    mini_json_get_int(json, "track_index", &out->track_index);
+    mini_json_get_int(json, "track_count", &out->track_count);
     mini_json_get_int(json, "frame_ver", &out->frame_ver);
     mini_json_get_int(json, "shelf_ver", &out->shelf_ver);
     if (out->shelf_ver != s_shelf_ver) {
@@ -304,7 +307,7 @@ esp_err_t pico_bridge_poll_health(const pico_wifi_cfg_t *cfg, pico_bridge_state_
     return ESP_OK;
 }
 
-esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
+static esp_err_t send_cmd_json(const pico_wifi_cfg_t *cfg,
                                const char *action,
                                const char *shelf,
                                int album_index,
@@ -312,6 +315,7 @@ esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
                                bool battery_valid,
                                uint8_t battery_pct,
                                bool ext_pwr,
+                               const char *extra_fields,
                                pico_bridge_state_t *out)
 {
     char revision[32] = {0};
@@ -322,15 +326,17 @@ esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
     if (battery_valid) {
         snprintf(battery, sizeof(battery), "%u", (unsigned)battery_pct);
     }
-    char body[288];
+    /* http_request_json() may resend this body; cmd_id lets the bridge run the command only once. */
+    char body[320];
     snprintf(body, sizeof(body),
              "{\"action\":\"%s\",\"shelf\":\"%s\",\"album_index\":%d,"
-             "\"posture\":\"%s\",\"battery_pct\":%s,\"ext_pwr\":%s%s}",
+             "\"posture\":\"%s\",\"battery_pct\":%s,\"ext_pwr\":%s%s%s,\"cmd_id\":\"%08lx\"}",
              action ? action : "heartbeat",
              shelf ? shelf : "crate",
              album_index,
              posture ? posture : "unknown",
-             battery, ext_pwr ? "true" : "false", revision);
+             battery, ext_pwr ? "true" : "false", revision,
+             extra_fields ? extra_fields : "", (unsigned long)esp_random());
 
     char resp[1024] = {0};
     esp_err_t err = http_request_json(cfg, "/api/cmd", body, resp, sizeof(resp));
@@ -340,6 +346,50 @@ esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
     }
     if (out) parse_state_json(resp, out, false);
     return ESP_OK;
+}
+
+esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
+                               const char *action,
+                               const char *shelf,
+                               int album_index,
+                               const char *posture,
+                               bool battery_valid,
+                               uint8_t battery_pct,
+                               bool ext_pwr,
+                               pico_bridge_state_t *out)
+{
+    return send_cmd_json(cfg, action, shelf, album_index, posture,
+                         battery_valid, battery_pct, ext_pwr, NULL, out);
+}
+
+esp_err_t pico_bridge_select_album(const pico_wifi_cfg_t *cfg,
+                                   const char *shelf,
+                                   int album_index,
+                                   const char *posture,
+                                   bool autoplay,
+                                   bool battery_valid,
+                                   uint8_t battery_pct,
+                                   bool ext_pwr,
+                                   pico_bridge_state_t *out)
+{
+    return send_cmd_json(cfg, "select_album", shelf, album_index, posture,
+                         battery_valid, battery_pct, ext_pwr,
+                         autoplay ? ",\"autoplay\":true" : ",\"autoplay\":false", out);
+}
+
+esp_err_t pico_bridge_play_track(const pico_wifi_cfg_t *cfg,
+                                 int album_index,
+                                 int track_index,
+                                 const char *posture,
+                                 bool battery_valid,
+                                 uint8_t battery_pct,
+                                 bool ext_pwr,
+                                 pico_bridge_state_t *out)
+{
+    char extra[32];
+    snprintf(extra, sizeof(extra), ",\"track_index\":%d", track_index);
+    return send_cmd_json(cfg, "play_track", "crate", album_index, posture,
+                         battery_valid, battery_pct, ext_pwr, extra, out);
 }
 
 esp_err_t pico_bridge_fetch_current_gray16(const pico_wifi_cfg_t *cfg,

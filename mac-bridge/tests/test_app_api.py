@@ -85,6 +85,13 @@ class FakePlayer:
         self.playing = True
         return True
 
+    def play_track(self, index):
+        if not 0 <= index < len(self.tracks):
+            return False
+        self.track_index = index
+        self.playing = True
+        return True
+
     def stop(self):
         self.playing = False
         self.stopped += 1
@@ -215,6 +222,30 @@ def test_portrait_select_and_play_restart_when_resume_false(tmp_path):
     st = ctrl.handle_command({"action": "play", "shelf": "crate", "album_index": 0, "posture": "landscape"})
     assert st["playing"] is True
     assert player.playing is True
+
+
+def test_explicit_autoplay_flag_overrides_legacy_posture_rule(tmp_path):
+    client, ctrl, _, player = _make_client(tmp_path)
+
+    # Sticky: landscape shelf dwell cues the album without playing
+    st = ctrl.handle_command(
+        {"action": "select_album", "shelf": "crate", "album_index": 0, "posture": "landscape", "autoplay": False}
+    )
+    assert st["playing"] is False
+    assert player.playing is False
+
+    # Sticky: rotating to portrait with a pending preview selects and plays
+    st = ctrl.handle_command(
+        {"action": "select_album", "shelf": "crate", "album_index": 0, "posture": "portrait", "autoplay": True}
+    )
+    assert st["playing"] is True
+    assert player.playing is True
+
+    # Wire validation keeps the flag and rejects non-boolean values
+    ok = client.post("/api/cmd", json={"action": "heartbeat", "autoplay": True})
+    assert ok.status_code == 200
+    bad = client.post("/api/cmd", json={"action": "select_album", "album_index": 0, "autoplay": "yes"})
+    assert bad.status_code == 400
 
 
 def test_telemetry_changes_invalidate_display_frame(tmp_path):
@@ -375,7 +406,7 @@ def test_language_switching_persistence_and_console(tmp_path):
     assert "横屏/竖屏预览" in r_html.text
 
 
-def test_coverflow_neighbor_indices_and_portrait_endpoints(tmp_path):
+def test_coverflow_neighbor_indices_and_landscape_endpoints(tmp_path):
     assert _neighbor_album_indices(0, 1) == ([], [])
     assert _neighbor_album_indices(0, 2) == ([], [1])
     assert _neighbor_album_indices(1, 2) == ([0], [])
@@ -425,10 +456,45 @@ def test_coverflow_neighbor_indices_and_portrait_endpoints(tmp_path):
     with ctrl._lock:
         ctrl.state.mode = "album_player"
 
-    r_mono = client.get("/api/shelf/crate/0/frame?orient=portrait&fmt=mono")
+    r_mono = client.get("/api/shelf/crate/0/frame?orient=landscape&fmt=mono")
     assert r_mono.status_code == 200
     assert len(r_mono.content) == MONO_BYTES
 
-    r_gray4 = client.get("/api/frame/current?orient=portrait&fmt=gray4")
+    r_gray4 = client.get("/api/frame/current?orient=landscape&fmt=gray4")
     assert r_gray4.status_code == 200
     assert len(r_gray4.content) == GRAY4_BYTES
+
+
+def test_play_track_jumps_within_current_album_and_up_next_follows(tmp_path):
+    client, ctrl, _, player = _make_client(tmp_path)
+    ctrl.handle_command(
+        {"action": "select_album", "shelf": "crate", "album_index": 0, "posture": "portrait", "autoplay": True}
+    )
+    assert ctrl.build_render_model().up_next == ("完美主义",)
+
+    st = client.post("/api/cmd", json={"action": "play_track", "album_index": 0, "track_index": 1}).json()
+    assert st["track_index"] == 1
+    assert st["track_title"] == "完美主义"
+    assert player.track_index == 1
+    assert ctrl.build_render_model().up_next == ()
+
+    # A tap made against another album, or past the end of this one, is ignored.
+    before = ctrl.state.frame_ver
+    assert client.post("/api/cmd", json={"action": "play_track", "album_index": 1, "track_index": 0}).json()[
+        "track_index"] == 1
+    assert client.post("/api/cmd", json={"action": "play_track", "album_index": 0, "track_index": 9}).json()[
+        "track_index"] == 1
+    assert ctrl.state.frame_ver == before
+
+
+def test_play_track_wire_validation(tmp_path):
+    client, _, _, _ = _make_client(tmp_path)
+    assert client.post("/api/cmd", json={"action": "play_track", "album_index": 0}).status_code == 400
+    assert client.post("/api/cmd", json={"action": "play_track", "track_index": "1"}).status_code == 400
+    assert client.post("/api/cmd", json={"action": "play_track", "track_index": -1}).status_code == 400
+
+
+def test_up_next_is_empty_outside_the_loaded_album(tmp_path):
+    _, ctrl, _, _ = _make_client(tmp_path)
+    assert ctrl.build_render_model().up_next == ()  # nothing loaded yet
+    assert ctrl.build_render_model(shelf_kind="crate", index=1).up_next == ()  # shelf preview

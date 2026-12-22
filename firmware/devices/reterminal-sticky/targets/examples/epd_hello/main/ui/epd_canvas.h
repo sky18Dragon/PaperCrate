@@ -33,7 +33,8 @@ esp_err_t epd_canvas_init(void);
 void epd_canvas_render_card(const epd_card_model_t *model);
 void epd_canvas_render_setup(bool landscape);
 void epd_canvas_render_status(bool landscape, const char *headline, const char *line1, const char *line2);
-void epd_canvas_render_sleep(bool landscape);
+/* Renders and presents the sleep screen, whatever mode (mono/gray4) the panel is in. */
+esp_err_t epd_canvas_show_sleep(bool landscape);
 
 /* Overlay an OFFLINE status badge onto the retained album gray4 framebuffer
  * without wiping the current cover art or track/album details. */

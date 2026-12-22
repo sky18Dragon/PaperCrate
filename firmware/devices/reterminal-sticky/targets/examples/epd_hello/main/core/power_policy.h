@@ -30,15 +30,19 @@ extern "C" {
 #define PAPERCRATE_ENABLE_AUTO_DEEP_SLEEP 1
 #endif
 
+/* Sticky interaction mapping: landscape = paused Cover Flow record shelf, portrait = now playing. */
+#define POWER_SHELF_POSTURE             POSTURE_LANDSCAPE
+#define POWER_PLAY_POSTURE              POSTURE_PORTRAIT
+
 #define POWER_POLL_ACTIVE_MS            2000U
-#define POWER_POLL_LANDSCAPE_STEADY_MS  5000U
-#define POWER_POLL_PORTRAIT_IDLE_MS     15000U
+#define POWER_POLL_PLAYING_STEADY_MS    5000U
+#define POWER_POLL_SHELF_IDLE_MS        15000U
 #define POWER_POLL_OFFLINE_MIN_MS       5000U
 #define POWER_POLL_OFFLINE_MAX_MS       30000U
 
 #define POWER_LOOP_ACTIVE_MS            50U
-#define POWER_LOOP_LANDSCAPE_IDLE_MS    100U
-#define POWER_LOOP_PORTRAIT_IDLE_MS     100U
+#define POWER_LOOP_PLAYING_IDLE_MS      100U
+#define POWER_LOOP_SHELF_IDLE_MS        100U
 
 #define POWER_ACTIVE_WINDOW_MS          15000U
 #define POWER_FAST_LOOP_WINDOW_MS       3000U
@@ -47,6 +51,11 @@ extern "C" {
 #define POWER_AUTO_DEEP_SLEEP_MS        300000U
 
 #define POWER_ACCEL_MOTION_DELTA_G      0.08f
+
+/* Battery glyph has no percentage label: SoC is reported to the bridge only when the
+ * 5-step icon level (20% each) changes, with 2% hysteresis against gauge jitter. */
+#define POWER_BATT_LEVELS               5U
+#define POWER_BATT_HYSTERESIS_PCT       2
 
 typedef struct {
     bool has_ref_accel;
@@ -94,6 +103,15 @@ bool power_policy_should_auto_deep_sleep(const power_policy_t *p,
                                          bool pending_confirm,
                                          bool touch_tracking,
                                          bool any_key_down);
+
+/* 1..POWER_BATT_LEVELS icon level for a 0..100 SoC (81-100% -> 5, 0-20% -> 1). */
+uint8_t power_policy_battery_level(uint8_t soc_pct);
+
+/* reported_soc < 0 means nothing reported yet. */
+bool power_policy_should_report_battery(int reported_soc,
+                                        bool reported_ext_power,
+                                        uint8_t soc_pct,
+                                        bool ext_power);
 
 #ifdef __cplusplus
 }

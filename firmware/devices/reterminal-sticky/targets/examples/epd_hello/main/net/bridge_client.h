@@ -21,6 +21,8 @@ typedef struct {
     char shelf[16];
     int album_index;
     int album_count;
+    int track_index;
+    int track_count;
     int frame_ver;
     int shelf_ver;
 } bridge_state_t;
@@ -39,6 +41,25 @@ esp_err_t bridge_client_send_cmd(const sticky_wifi_cfg_t *cfg,
                                  uint8_t battery_pct,
                                  bool ext_pwr,
                                  bridge_state_t *out);
+
+/* select_album with an explicit autoplay flag (cue on the shelf, play in the now-playing posture). */
+esp_err_t bridge_client_select_album(const sticky_wifi_cfg_t *cfg,
+                                     const char *shelf,
+                                     int album_index,
+                                     const char *posture,
+                                     bool autoplay,
+                                     uint8_t battery_pct,
+                                     bool ext_pwr,
+                                     bridge_state_t *out);
+
+/* Jump to track `track_index` (0-based) of the playing album (portrait "Up Next" tap). */
+esp_err_t bridge_client_play_track(const sticky_wifi_cfg_t *cfg,
+                                   int album_index,
+                                   int track_index,
+                                   const char *posture,
+                                   uint8_t battery_pct,
+                                   bool ext_pwr,
+                                   bridge_state_t *out);
 
 esp_err_t bridge_client_fetch_current_mono(const sticky_wifi_cfg_t *cfg,
                                            bool landscape,

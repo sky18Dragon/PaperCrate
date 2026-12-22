@@ -3,11 +3,9 @@ from __future__ import annotations
 import hashlib
 import io
 import math
-import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
@@ -28,10 +26,7 @@ PICO_MONO_BYTES = PICO_MONO_STRIDE * PICO_WIRE_H  # 103968
 PICO_GRAY16_STRIDE = PICO_WIRE_W // 2    # 608
 PICO_GRAY16_BYTES = PICO_GRAY16_STRIDE * PICO_WIRE_H  # 415872
 
-_TZ_CST = timezone(timedelta(hours=8))
 _EN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-_CJK_NUM_RUN_RE = re.compile(r"([0-9]+(?:(?:\s*/\s*[0-9]+)|%)?)")
-_CJK_REF_SAMPLE = "发行于年月收录首第张充电"
 _NUM_REF_SAMPLE = "0123456789/%"
 
 BOLD_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
@@ -51,8 +46,6 @@ REGULAR_FONT_CANDIDATES: tuple[tuple[str, int], ...] = (
     ("/System/Library/Fonts/PingFang.ttc", 0),
     ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
 )
-
-MONO_FONT_PATH = "/System/Library/Fonts/Menlo.ttc"
 
 _FRAME_CACHE_LOCK = threading.Lock()
 _FRAME_CACHE: OrderedDict[str, bytes] = OrderedDict()
@@ -162,12 +155,9 @@ _GRAY4_PALETTE = _make_gray4_palette()
 _GRAY16_PALETTE = _make_gray16_palette()
 
 
-def _bundled_font_candidates(bold: bool, mono: bool = False) -> list[tuple[str, int]]:
+def _bundled_font_candidates(bold: bool) -> list[tuple[str, int]]:
     if FONTS_DIR is None or not FONTS_DIR.exists():
         return []
-    if mono:
-        names = ["Menlo.ttc", "JetBrainsMono-Bold.ttf", "JetBrainsMono-Regular.ttf"]
-        return [(str(FONTS_DIR / n), 0) for n in names if (FONTS_DIR / n).exists()]
     names = [
         ("Hiragino Sans GB.ttc", 2 if bold else 0),
         ("STHeiti Medium.ttc", 1 if bold else 0),
@@ -177,7 +167,7 @@ def _bundled_font_candidates(bold: bool, mono: bool = False) -> list[tuple[str, 
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    candidates = [*_bundled_font_candidates(bold=bold, mono=False), *(BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES)]
+    candidates = [*_bundled_font_candidates(bold=bold), *(BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES)]
     for path_str, index in candidates:
         if Path(path_str).exists():
             try:
@@ -185,20 +175,6 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont
             except OSError:
                 continue
     return ImageFont.load_default()
-
-
-def _load_mono_font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    for path_str, index in _bundled_font_candidates(bold=bold, mono=True):
-        try:
-            return ImageFont.truetype(path_str, size=size, index=index)
-        except OSError:
-            continue
-    if Path(MONO_FONT_PATH).exists():
-        try:
-            return ImageFont.truetype(MONO_FONT_PATH, size=size, index=1 if bold else 0)
-        except OSError:
-            pass
-    return _load_font(size, bold=bold)
 
 
 def _truncate_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont | ImageFont.FreeTypeFont, max_w: int) -> str:
@@ -246,160 +222,6 @@ def _wrap_title(
         lines.append(remaining[:fit].rstrip())
         remaining = remaining[fit:].lstrip()
     return lines or [""], f_small
-
-
-def _has_cjk(text: str) -> bool:
-    return any(0x3400 <= ord(ch) <= 0x9FFF for ch in text)
-
-
-@lru_cache(maxsize=32)
-def _load_scaled_font_by_path(path: str, size: int, index: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(path, size=size, index=index)
-
-
-def _load_digit_font(
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    scale: float = 0.88,
-) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    path = getattr(font, "path", None)
-    size = getattr(font, "size", None)
-    if path and size:
-        scaled = max(10, int(round(size * scale)))
-        if scaled != size:
-            try:
-                return _load_scaled_font_by_path(str(path), scaled, int(getattr(font, "index", 0) or 0))
-            except OSError:
-                pass
-    return font
-
-
-def _should_align_cjk_digits(text: str) -> bool:
-    return bool(text) and _has_cjk(text) and any("0" <= ch <= "9" for ch in text)
-
-
-def _measure_cjk_aligned_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    digit_scale: float = 0.88,
-) -> float:
-    if not _should_align_cjk_digits(text):
-        return float(draw.textlength(text, font=font))
-    num_font = _load_digit_font(font, scale=digit_scale)
-    total = 0.0
-    for idx, seg in enumerate(_CJK_NUM_RUN_RE.split(text)):
-        if not seg:
-            continue
-        f_seg = num_font if (idx % 2 == 1) else font
-        total += float(draw.textlength(seg, font=f_seg))
-    return total
-
-
-def _truncate_cjk_aligned_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    max_w: int,
-    digit_scale: float = 0.88,
-) -> str:
-    if not text:
-        return ""
-    if _measure_cjk_aligned_text(draw, text, font, digit_scale=digit_scale) <= max_w:
-        return text
-    trimmed = text.rstrip()
-    while len(trimmed) > 1 and _measure_cjk_aligned_text(draw, trimmed + "…", font, digit_scale=digit_scale) > max_w:
-        trimmed = trimmed[:-1]
-    return trimmed.rstrip() + "…"
-
-
-def _draw_cjk_aligned_text(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    fill: int,
-    digit_scale: float = 0.88,
-) -> None:
-    if not _should_align_cjk_digits(text):
-        draw.text((x, y), text, fill=fill, font=font)
-        return
-    num_font = _load_digit_font(font, scale=digit_scale)
-    zh_bbox = draw.textbbox((0, 0), _CJK_REF_SAMPLE, font=font)
-    num_bbox = draw.textbbox((0, 0), _NUM_REF_SAMPLE, font=num_font)
-    zh_mid = (zh_bbox[1] + zh_bbox[3]) / 2.0
-    num_mid = (num_bbox[1] + num_bbox[3]) / 2.0
-    dy = int(round(zh_mid - num_mid))
-
-    cur_x = float(x)
-    for idx, seg in enumerate(_CJK_NUM_RUN_RE.split(text)):
-        if not seg:
-            continue
-        if idx % 2 == 1:
-            draw.text((int(round(cur_x)), y + dy), seg, fill=fill, font=num_font)
-            cur_x += float(draw.textlength(seg, font=num_font))
-        else:
-            draw.text((int(round(cur_x)), y), seg, fill=fill, font=font)
-            cur_x += float(draw.textlength(seg, font=font))
-
-
-def _draw_cjk_aligned_centered_y(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    box_top: int,
-    box_h: int,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    fill: int,
-    digit_scale: float = 0.88,
-) -> None:
-    if not _should_align_cjk_digits(text):
-        _draw_text_centered_y(draw, x, box_top, box_h, text, font, fill=fill)
-        return
-    zh_bbox = draw.textbbox((0, 0), _CJK_REF_SAMPLE, font=font)
-    text_h = zh_bbox[3] - zh_bbox[1]
-    y = box_top + (box_h - text_h) // 2 - zh_bbox[1]
-    _draw_cjk_aligned_text(draw, x, y, text, font, fill=fill, digit_scale=digit_scale)
-
-
-def _draw_text_centered_y(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    box_top: int,
-    box_h: int,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    fill: int,
-) -> None:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    text_h = bbox[3] - bbox[1]
-    y = box_top + (box_h - text_h) // 2 - bbox[1]
-    draw.text((x, y), text, fill=fill, font=font)
-
-
-def _draw_text_right(
-    draw: ImageDraw.ImageDraw,
-    right_x: int,
-    y: int,
-    text: str,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    fill: int,
-) -> None:
-    w = int(round(draw.textlength(text, font=font)))
-    draw.text((right_x - w, y), text, fill=fill, font=font)
-
-
-def _format_publish_time(publish_time_ms: int, language: str = "zh") -> tuple[str, str]:
-    if not publish_time_ms or publish_time_ms <= 0:
-        return "", ""
-    try:
-        dt = datetime.fromtimestamp(publish_time_ms / 1000.0, tz=_TZ_CST)
-        lang = normalize_language(language)
-        if lang == "en":
-            return f"{dt.year}.{dt.month:02d}", f"{_EN_MONTHS[dt.month - 1]} {dt.year}"
-        return f"{dt.year}.{dt.month:02d}", f"{dt.year} 年 {dt.month} 月"
-    except Exception:
-        return "", ""
 
 
 def _lumi_gray8_to_gray4_level(v: int) -> int:
@@ -548,6 +370,7 @@ class RenderModel:
     language: str = "zh"
     prev_covers: tuple[bytes | None, ...] = ()
     next_covers: tuple[bytes | None, ...] = ()
+    up_next: tuple[str, ...] = ()  # titles of the tracks after track_index (portrait "Up Next")
 
 
 def _build_cover_tile(
@@ -599,92 +422,6 @@ def _build_cover_tile(
     return tile.convert("1", dither=Image.Dither.NONE).convert("L")
 
 
-def _status_badge_label(playing: bool, language: str = "zh") -> str:
-    if normalize_language(language) == "zh":
-        return "播放中" if playing else "已暂停"
-    return "PLAYING" if playing else "PAUSED"
-
-
-def _draw_status_badge(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    playing: bool,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    h: int = 30,
-    pad_x: int = 12,
-    icon_w: int = 12,
-    gap: int = 7,
-    language: str = "zh",
-) -> int:
-    label = _status_badge_label(playing, language=language)
-    text_w = int(round(draw.textlength(label, font=font)))
-    w = pad_x + icon_w + gap + text_w + pad_x
-    cy = y + h // 2
-    ix = x + pad_x
-    half_icon = max(6, h // 5)
-
-    if playing:
-        draw.rectangle([x, y, x + w - 1, y + h - 1], fill=0)
-        bar_w = max(3, icon_w // 4)
-        draw.rectangle([ix + 1, cy - half_icon, ix + 1 + bar_w, cy + half_icon], fill=255)
-        draw.rectangle([ix + icon_w - 1 - bar_w, cy - half_icon, ix + icon_w - 1, cy + half_icon], fill=255)
-        _draw_text_centered_y(draw, ix + icon_w + gap, y, h, label, font, fill=255)
-    else:
-        draw.rectangle([x, y, x + w - 1, y + h - 1], fill=255, outline=0, width=2)
-        draw.polygon([(ix + 1, cy - half_icon), (ix + 1, cy + half_icon), (ix + icon_w - 1, cy)], fill=0)
-        _draw_text_centered_y(draw, ix + icon_w + gap, y, h, label, font, fill=0)
-    return w
-
-
-def _measure_status_badge_width(
-    draw: ImageDraw.ImageDraw,
-    playing: bool,
-    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    pad_x: int = 12,
-    icon_w: int = 12,
-    gap: int = 7,
-    language: str = "zh",
-) -> int:
-    label = _status_badge_label(playing, language=language)
-    return pad_x + icon_w + gap + int(round(draw.textlength(label, font=font))) + pad_x
-
-
-def _draw_bottom_battery(
-    draw: ImageDraw.ImageDraw,
-    rx: int,
-    bar_top: int,
-    bar_h: int,
-    pct: int,
-    ext_power: bool,
-    lang: str,
-    f_mono_b: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    f_cjk_b: ImageFont.ImageFont | ImageFont.FreeTypeFont,
-    icon_y: int,
-    icon_gap: int = 8,
-    icon_scale: float = 1.0,
-) -> None:
-    icon_total_w = int(round(21 * icon_scale)) + max(2, int(round(2 * icon_scale))) + 1
-    if lang == "zh" and ext_power:
-        pct_txt = f"充电 {pct}%"
-        pct_w = int(round(_measure_cjk_aligned_text(draw, pct_txt, f_cjk_b)))
-        _draw_cjk_aligned_centered_y(draw, rx - pct_w, bar_top, bar_h, pct_txt, f_cjk_b, fill=255)
-    else:
-        pct_txt = f"{'USB ' if (lang == 'en' and ext_power) else ''}{pct}%"
-        pct_w = int(round(draw.textlength(pct_txt, font=f_mono_b)))
-        _draw_text_centered_y(draw, rx - pct_w, bar_top, bar_h, pct_txt, f_mono_b, fill=255)
-    _draw_battery_icon(
-        draw,
-        rx - pct_w - icon_gap - icon_total_w,
-        icon_y,
-        pct,
-        ext_power,
-        fg=255,
-        bg=0,
-        scale=icon_scale,
-    )
-
-
 def _draw_battery_icon(
     draw: ImageDraw.ImageDraw,
     x: int,
@@ -711,36 +448,6 @@ def _draw_battery_icon(
         d = max(2, int(round(2 * scale)))
         draw.rectangle([mid_x - d, mid_y - d // 2, mid_x + d, mid_y + d // 2], fill=bg)
     return bw + tip_w + 1
-
-
-def _draw_track_ticks(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    w: int,
-    index: int,
-    count: int,
-    track_gray: int,
-    thick: int = 4,
-) -> None:
-    count = max(1, count)
-    idx = index % count
-    if count > 18:
-        draw.rectangle([x, y + 1, x + w - 1, y + max(3, thick - 1)], fill=track_gray)
-        seg_w = max(20, w // count)
-        sx = x if count == 1 else x + int(round((w - seg_w) * (idx / (count - 1))))
-        draw.rectangle([sx, y, sx + seg_w - 1, y + thick], fill=0)
-        return
-
-    gap = 4 if w < 400 else 6
-    step = (w + gap) / count
-    for i in range(count):
-        sx0 = x + int(round(i * step))
-        sx1 = (x + w - 1) if (i == count - 1) else (x + int(round((i + 1) * step)) - gap - 1)
-        if i == idx:
-            draw.rectangle([sx0, y - 2, sx1, y + thick - 1], fill=0)
-        else:
-            draw.rectangle([sx0, y, sx1, y + max(1, thick // 2 - 1)], fill=track_gray)
 
 
 def _finalize_canvas(
@@ -796,25 +503,16 @@ class _JewelCaseSpec:
 
 
 _JEWELCASE_LAYOUT: dict[tuple[str, str], _JewelCaseSpec] = {
+    # Portrait now-playing: centred case, Sticky at 84 % of the original 328 px artwork.
     (DEFAULT_PROFILE, "portrait"): _JewelCaseSpec(
-        stage_w=480, stage_h=476, cx=44, cy=66, tray_w=35, art_sz=328,
-        pad_tb=4, pad_r=5, ext_r=9, ext_b=8, rib_step=4, hinge_h=15, tab_w=16, tab_h=3,
+        stage_w=480, stage_h=373, cx=81, cy=27, tray_w=29, art_sz=276,
+        pad_tb=3, pad_r=4, ext_r=8, ext_b=7, rib_step=3, hinge_h=13, tab_w=13, tab_h=3,
         cast_gray=(12, 17, 10, 0.80), contact_gray=(4, 5, 3, 0.54), cast_mono=(10, 14, 6, 0.70),
     ),
-    (DEFAULT_PROFILE, "landscape"): _JewelCaseSpec(
-        stage_w=436, stage_h=432, cx=20, cy=46, tray_w=32, art_sz=312,
-        pad_tb=4, pad_r=5, ext_r=9, ext_b=8, rib_step=4, hinge_h=15, tab_w=16, tab_h=3,
-        cast_gray=(12, 16, 9, 0.80), contact_gray=(4, 5, 3, 0.54), cast_mono=(10, 13, 6, 0.70),
-    ),
     (PICO_PROFILE, "portrait"): _JewelCaseSpec(
-        stage_w=684, stage_h=682, cx=62, cy=96, tray_w=50, art_sz=468,
+        stage_w=684, stage_h=634, cx=73, cy=48, tray_w=50, art_sz=468,
         pad_tb=6, pad_r=7, ext_r=13, ext_b=11, rib_step=6, hinge_h=22, tab_w=24, tab_h=5,
         cast_gray=(5, 7, 4, 0.62), contact_gray=(2, 3, 2, 0.55), cast_mono=(15, 20, 9, 0.70),
-    ),
-    (PICO_PROFILE, "landscape"): _JewelCaseSpec(
-        stage_w=618, stage_h=620, cx=28, cy=66, tray_w=46, art_sz=446,
-        pad_tb=6, pad_r=7, ext_r=12, ext_b=10, rib_step=6, hinge_h=22, tab_w=24, tab_h=5,
-        cast_gray=(5, 6, 4, 0.62), contact_gray=(2, 3, 2, 0.55), cast_mono=(14, 19, 8, 0.70),
     ),
 }
 
@@ -1079,9 +777,117 @@ def _paste_jewelcase_cover(
         draw.rectangle([art_x, art_y, art_x + spec.art_sz - 1, art_y + spec.art_sz - 1], outline=keyline_col, width=1)
 
 
-_COVERFLOW_STAGE_Y0 = 52
-_COVERFLOW_STAGE_W = 480
-_COVERFLOW_STAGE_H = 448
+# Sticky landscape Cover Flow shelf geometry (800x480 canvas, stage occupies the top band).
+_COVERFLOW_W = 800
+_COVERFLOW_STAGE_H = 384
+_COVERFLOW_ART = 300
+_COVERFLOW_WING_ART = 270
+_COVERFLOW_X0 = (_COVERFLOW_W - _COVERFLOW_ART) // 2  # 250
+_COVERFLOW_Y0 = 40
+_COVERFLOW_REFL_FRAC = 0.12
+
+
+@dataclass(frozen=True)
+class _CoverflowWing:
+    """Left-side wing slot; right-side slots are mirrored around the canvas centre."""
+
+    outer_x: int
+    inner_x: int
+    inset_outer: int
+    inset_inner: int
+    refl_outer: int
+    refl_inner: int
+    fade_outer: float
+    fade_inner: float
+    refl_alpha: float
+    shadow_edge_x: int
+    outline_g4: int
+
+
+# Near wings tuck 20 px under the hero sleeve; far wings tuck 24 px under the near wings.
+_COVERFLOW_NEAR = _CoverflowWing(120, 270, 15, 46, 30, 22, 0.08, 0.28, 0.30, _COVERFLOW_X0, 85)
+_COVERFLOW_FAR = _CoverflowWing(20, 144, 31, 59, 26, 18, 0.26, 0.48, 0.18, 120, 170)
+
+
+@dataclass(frozen=True)
+class _CoverflowLayout:
+    """Complete Cover Flow stage geometry for one landscape canvas."""
+
+    canvas_w: int
+    stage_h: int
+    art: int
+    wing_art: int
+    x0: int
+    y0: int
+    refl_frac: float
+    near: _CoverflowWing
+    far: _CoverflowWing
+    floor_margin: int = 24
+    shadow_w: int = 12
+
+
+_STICKY_COVERFLOW = _CoverflowLayout(
+    canvas_w=_COVERFLOW_W, stage_h=_COVERFLOW_STAGE_H, art=_COVERFLOW_ART, wing_art=_COVERFLOW_WING_ART,
+    x0=_COVERFLOW_X0, y0=_COVERFLOW_Y0, refl_frac=_COVERFLOW_REFL_FRAC,
+    near=_COVERFLOW_NEAR, far=_COVERFLOW_FAR,
+)
+
+
+def _scale_coverflow_layout(base: _CoverflowLayout, scale: float, canvas_w: int) -> _CoverflowLayout:
+    """Uniformly scale a Cover Flow layout and centre it horizontally on a wider canvas."""
+    off = (canvas_w - base.canvas_w * scale) / 2.0
+
+    def sx(x: int) -> int:
+        return int(round(off + x * scale))
+
+    def s(v: int) -> int:
+        return int(round(v * scale))
+
+    def wing(wg: _CoverflowWing) -> _CoverflowWing:
+        return _CoverflowWing(
+            sx(wg.outer_x), sx(wg.inner_x), s(wg.inset_outer), s(wg.inset_inner),
+            s(wg.refl_outer), s(wg.refl_inner), wg.fade_outer, wg.fade_inner, wg.refl_alpha,
+            sx(wg.shadow_edge_x), wg.outline_g4,
+        )
+
+    art = s(base.art)
+    return _CoverflowLayout(
+        canvas_w=canvas_w, stage_h=s(base.stage_h), art=art, wing_art=s(base.wing_art),
+        x0=(canvas_w - art) // 2, y0=s(base.y0), refl_frac=base.refl_frac,
+        near=wing(base.near), far=wing(base.far),
+        floor_margin=s(base.floor_margin), shadow_w=s(base.shadow_w),
+    )
+
+
+# Read Pico landscape shelf: Sticky geometry scaled by panel height (684 / 480 = 1.425).
+_PICO_COVERFLOW_SCALE = PICO_WIRE_H / 480.0
+_PICO_COVERFLOW = _scale_coverflow_layout(_STICKY_COVERFLOW, _PICO_COVERFLOW_SCALE, PICO_WIRE_W)
+
+
+def _coverflow_wing_geometry(
+    wing: _CoverflowWing, side: str, layout: _CoverflowLayout = _STICKY_COVERFLOW
+) -> dict[str, object]:
+    """Build perspective cover/reflection quads (TL, TR, BR, BL) for one wing slot."""
+    cw = layout.canvas_w
+    bottom = layout.y0 + layout.art
+    yo0, yo1 = layout.y0 + wing.inset_outer, bottom - wing.inset_outer
+    yi0, yi1 = layout.y0 + wing.inset_inner, bottom - wing.inset_inner
+    ro, ri = yo1 + 3, yi1 + 3
+    if side == "left":
+        o, i = float(wing.outer_x), float(wing.inner_x)
+        return {
+            "cover_quad": [(o, yo0), (i, yi0), (i, yi1), (o, yo1)],
+            "refl_quad": [(o, ro), (i, ri), (i, ri + wing.refl_inner), (o, ro + wing.refl_outer)],
+            "left_fade": wing.fade_outer, "right_fade": wing.fade_inner, "refl_alpha": wing.refl_alpha,
+            "shadow_edge_x": wing.shadow_edge_x, "shadow_side": "right", "outline_g4": wing.outline_g4,
+        }
+    o, i = float(cw - wing.outer_x), float(cw - wing.inner_x)
+    return {
+        "cover_quad": [(i, yi0), (o, yo0), (o, yo1), (i, yi1)],
+        "refl_quad": [(i, ri), (o, ro), (o, ro + wing.refl_outer), (i, ri + wing.refl_inner)],
+        "left_fade": wing.fade_inner, "right_fade": wing.fade_outer, "refl_alpha": wing.refl_alpha,
+        "shadow_edge_x": cw - wing.shadow_edge_x, "shadow_side": "left", "outline_g4": wing.outline_g4,
+    }
 
 
 def _solve_linear_8x8(matrix: list[list[float]], rhs: list[float]) -> list[float]:
@@ -1282,56 +1088,36 @@ def _quantize_cover_l(img_l: Image.Image, fmt: str) -> Image.Image:
     return _quantize_gray4_l(q)
 
 
-def _paste_sticky_coverflow_stage(
+def _paste_coverflow_stage(
     canvas: Image.Image,
     model: RenderModel,
     fmt: str,
+    layout: _CoverflowLayout = _STICKY_COVERFLOW,
 ) -> None:
-    """Composite the 2.5D iPod Classic Cover Flow bookshelf stage onto Sticky portrait canvas."""
-    sw, sh = _COVERFLOW_STAGE_W, _COVERFLOW_STAGE_H
+    """Composite the 2.5D Cover Flow record shelf stage onto a landscape canvas (top band)."""
+    sw, sh = layout.canvas_w, layout.stage_h
+    grayscale = fmt in ("gray4", "gray16")
     backdrop_l = Image.new("L", (sw, sh), 255)
 
-    # Wing slot specifications in stage-local coordinates (stage sits at y=52..500).
+    # Back-to-front painter's order: far wings, then near wings.
     wing_specs: list[tuple[bytes | None, dict[str, object]]] = []
     if len(model.prev_covers) >= 2:
-        wing_specs.append((model.prev_covers[1], {
-            "cover_quad": [(-36.0, 64.0), (50.0, 88.0), (50.0, 248.0), (-36.0, 272.0)],
-            "refl_quad": [(-36.0, 275.0), (50.0, 251.0), (50.0, 309.0), (-36.0, 353.0)],
-            "left_fade": 0.26, "right_fade": 0.48, "refl_alpha": 0.18,
-            "shadow_edge_x": 26, "shadow_side": "right",
-            "outline_g4": 170,
-        }))
+        wing_specs.append((model.prev_covers[1], _coverflow_wing_geometry(layout.far, "left", layout)))
     if len(model.next_covers) >= 2:
-        wing_specs.append((model.next_covers[1], {
-            "cover_quad": [(430.0, 88.0), (516.0, 64.0), (516.0, 272.0), (430.0, 248.0)],
-            "refl_quad": [(430.0, 251.0), (516.0, 275.0), (516.0, 353.0), (430.0, 309.0)],
-            "left_fade": 0.48, "right_fade": 0.26, "refl_alpha": 0.18,
-            "shadow_edge_x": 454, "shadow_side": "left",
-            "outline_g4": 170,
-        }))
+        wing_specs.append((model.next_covers[1], _coverflow_wing_geometry(layout.far, "right", layout)))
     if len(model.prev_covers) >= 1:
-        wing_specs.append((model.prev_covers[0], {
-            "cover_quad": [(26.0, 52.0), (132.0, 78.0), (132.0, 258.0), (26.0, 284.0)],
-            "refl_quad": [(26.0, 287.0), (132.0, 261.0), (132.0, 327.0), (26.0, 373.0)],
-            "left_fade": 0.08, "right_fade": 0.28, "refl_alpha": 0.30,
-            "shadow_edge_x": 112, "shadow_side": "right",
-            "outline_g4": 85,
-        }))
+        wing_specs.append((model.prev_covers[0], _coverflow_wing_geometry(layout.near, "left", layout)))
     if len(model.next_covers) >= 1:
-        wing_specs.append((model.next_covers[0], {
-            "cover_quad": [(348.0, 78.0), (454.0, 52.0), (454.0, 284.0), (348.0, 258.0)],
-            "refl_quad": [(348.0, 261.0), (454.0, 287.0), (454.0, 373.0), (348.0, 327.0)],
-            "left_fade": 0.28, "right_fade": 0.08, "refl_alpha": 0.30,
-            "shadow_edge_x": 368, "shadow_side": "left",
-            "outline_g4": 85,
-        }))
+        wing_specs.append((model.next_covers[0], _coverflow_wing_geometry(layout.near, "right", layout)))
 
     # 1. Prepare cover artworks and paint mirrored floor reflections onto smooth backdrop_l.
     prepared_wings: list[tuple[Image.Image, dict[str, object]]] = []
     for cover_bytes, cfg in wing_specs:
-        art_l = _prep_coverflow_art(cover_bytes, 224, fmt)
+        art_l = _prep_coverflow_art(cover_bytes, layout.wing_art, fmt)
         prepared_wings.append((art_l, cfg))
-        refl_strip = _make_reflection_strip(art_l, frac=0.375, start_alpha=float(cfg["refl_alpha"]), power=2.2)
+        refl_strip = _make_reflection_strip(
+            art_l, frac=layout.refl_frac, start_alpha=float(cfg["refl_alpha"]), power=2.2
+        )
         refl_faded = _apply_horizontal_white_fade(
             refl_strip, float(cfg["left_fade"]) * 0.5, float(cfg["right_fade"]) * 0.5
         )
@@ -1340,22 +1126,25 @@ def _paste_sticky_coverflow_stage(
             r_img, r_mask, r_pos = warped_refl
             backdrop_l.paste(r_img, r_pos, r_mask)
 
-    art0_l = _prep_coverflow_art(model.cover_bytes, 256, fmt)
-    refl0 = _make_reflection_strip(art0_l, frac=0.375, start_alpha=0.44, power=2.2)
-    backdrop_l.paste(refl0, (112, 299))
+    x0, y0, art = layout.x0, layout.y0, layout.art
+    y1 = y0 + art
+    art0_l = _prep_coverflow_art(model.cover_bytes, art, fmt)
+    refl0 = _make_reflection_strip(art0_l, frac=layout.refl_frac, start_alpha=0.44, power=2.2)
+    backdrop_l.paste(refl0, (x0, y1 + 3))
 
-    # Ground contact shadow beneath center sleeve (y=348..351 in canvas -> sy=296..299)
+    # Ground contact shadow directly beneath the hero sleeve.
     bdraw = ImageDraw.Draw(backdrop_l)
-    for dy, val in enumerate((120, 175, 220, 242)):
-        bdraw.line([(112, 296 + dy), (367, 296 + dy)], fill=val, width=1)
+    for dy, val in enumerate((120, 175, 220)):
+        bdraw.line([(x0, y1 + dy), (x0 + art - 1, y1 + dy)], fill=val, width=1)
 
     # 2. Quantize reflections & shadows with ordered Bayer4 (clean fades, zero worm artifacts).
     stage = _bayer4_quantize_stage(backdrop_l, fmt)
     sdraw = ImageDraw.Draw(stage)
-    if fmt == "gray4":
-        sdraw.line([(24, 284), (456, 284)], fill=170, width=1)
+    if grayscale:
+        floor_y = y1 - layout.near.inset_outer
+        sdraw.line([(layout.floor_margin, floor_y), (sw - 1 - layout.floor_margin, floor_y)], fill=170, width=1)
 
-    # 3. Composite perspective-tilted wing covers in back-to-front painter's order.
+    # 3. Composite perspective-tilted wing covers.
     for art_l, cfg in prepared_wings:
         faded = _apply_horizontal_white_fade(art_l, float(cfg["left_fade"]), float(cfg["right_fade"]))
         warped = _warp_quad_into_bbox(faded, cfg["cover_quad"], (sw, sh))  # type: ignore[arg-type]
@@ -1367,346 +1156,287 @@ def _paste_sticky_coverflow_stage(
             bx0=bx0,
             shadow_edge_x=int(cfg["shadow_edge_x"]),  # type: ignore[arg-type]
             shadow_side=str(cfg["shadow_side"]),
+            shadow_w=layout.shadow_w,
         )
         w_quant = _quantize_cover_l(w_shadowed, fmt)
         hard_mask = w_mask.point(lambda v: 255 if v >= 128 else 0, mode="L")
         stage.paste(w_quant, (bx0, by0), hard_mask)
-        outline_col = int(cfg["outline_g4"]) if fmt == "gray4" else 0
+        outline_col = int(cfg["outline_g4"]) if grayscale else 0
         sdraw.polygon(cfg["cover_quad"], outline=outline_col, width=1)  # type: ignore[arg-type]
 
-    # 4. Paste front-and-center hero sleeve (256x256 at x=112..368, sy=40..296) with crisp frame.
-    center_quant = _quantize_cover_l(art0_l, fmt)
-    stage.paste(center_quant, (112, 40))
-    sdraw.rectangle([112, 40, 367, 295], outline=0, width=1)
-    if fmt == "gray4" and _cover_needs_inner_keyline(model.cover_bytes, 256, fmt):
-        sdraw.rectangle([113, 41, 366, 294], outline=170, width=1)
+    # 4. Front-and-center hero sleeve with crisp frame.
+    stage.paste(_quantize_cover_l(art0_l, fmt), (x0, y0))
+    sdraw.rectangle([x0, y0, x0 + art - 1, y1 - 1], outline=0, width=1)
+    if grayscale and _cover_needs_inner_keyline(model.cover_bytes, art, fmt):
+        sdraw.rectangle([x0 + 1, y0 + 1, x0 + art - 2, y1 - 2], outline=170, width=1)
 
-    canvas.paste(stage, (0, _COVERFLOW_STAGE_Y0))
-
-
-def _format_portrait_meta_line(ym_display: str, track_count: int, lang: str) -> str:
-    parts: list[str] = []
-    if lang == "en":
-        if ym_display:
-            parts.append(f"Released {ym_display}")
-        if track_count > 0:
-            parts.append(f"{track_count} Track" if track_count == 1 else f"{track_count} Tracks")
-    else:
-        if ym_display:
-            parts.append(f"发行于 {ym_display}")
-        if track_count > 0:
-            parts.append(f"收录 {track_count} 首")
-    return " · ".join(parts)
+    canvas.paste(stage, (0, 0))
 
 
-def _render_sticky_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
-    w, h = (800, 480) if orient == "landscape" else (480, 800)
-    light_gray = 170 if fmt == "gray4" else 0
-    lang = normalize_language(model.language)
+def _draw_corner_battery(
+    draw: ImageDraw.ImageDraw,
+    rx: int,
+    y: int,
+    pct: int,
+    ext_power: bool,
+    scale: float = 1.25,
+) -> None:
+    """Right-aligned top-corner battery glyph (black on white) without a percentage label.
 
-    f_mono_b = _load_mono_font(17, bold=True)
-    f_mono_top = _load_mono_font(15, bold=True)
-    f_badge = _load_font(15, bold=True) if lang == "zh" else _load_mono_font(14, bold=True)
-    f_idx_zh = _load_font(17, bold=True)
-    f_artist = _load_font(22, bold=False)
-    f_meta = _load_font(18, bold=True)
-    f_bar_cjk = _load_font(18, bold=True)
-    f_bar_en = _load_font(16, bold=True)
+    The fill snaps to 5 levels (matching Sticky firmware's report policy) so SoC drift inside a
+    level renders an identical frame instead of a visually empty e-paper refresh.
+    """
+    icon_w = int(round(21 * scale)) + max(2, int(round(2 * scale))) + 1
+    _draw_battery_icon(draw, rx - icon_w, y, _battery_level_pct(pct), ext_power, fg=0, bg=255, scale=scale)
 
-    # Layer 1: pure-black text & outlined shapes on white background (threshold v < 165 -> 0)
-    ui_layer = Image.new("L", (w, h), 255)
-    ui_draw = ImageDraw.Draw(ui_layer)
 
-    # Layer 2: inverted white-on-black text & icons on black background (threshold v > 105 -> 255)
-    inv_layer = Image.new("L", (w, h), 0)
-    inv_draw = ImageDraw.Draw(inv_layer)
-    inv_rects: list[tuple[int, int, int, int]] = []
+def _battery_level_pct(pct: int, levels: int = 5) -> int:
+    """Snap 0..100 SoC up to its icon level: 81-100 -> 100, ..., 0-20 -> 20."""
+    step = 100 // levels
+    level = max(1, min(levels, (max(0, min(100, pct)) + step - 1) // step))
+    return level * step
 
-    if orient == "landscape":
-        tx, tw = 456, 324
-        rx = tx + tw  # 780
 
-        if model.playing:
-            bw = _measure_status_badge_width(inv_draw, True, f_badge, language=lang)
-            _draw_status_badge(inv_draw, tx, 20, True, f_badge, h=30, language=lang)
-            inv_rects.append((tx, 20, tx + bw, 50))
-        else:
-            _draw_status_badge(ui_draw, tx, 20, False, f_badge, h=30, language=lang)
+def _draw_centered_line(
+    draw: ImageDraw.ImageDraw,
+    cx: int,
+    y: int,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+    max_w: int,
+) -> None:
+    txt = _truncate_text(draw, text, font, max_w)
+    tw = int(round(draw.textlength(txt, font=font)))
+    draw.text((cx - tw // 2, y), txt, fill=0, font=font)
 
-        if model.track_count > 0:
-            trk_txt = f"{model.track_index + 1:02d} / {model.track_count:02d}"
-            trk_w = int(round(ui_draw.textlength(trk_txt, font=f_mono_top)))
-            _draw_text_centered_y(ui_draw, rx - trk_w, 20, 30, trk_txt, f_mono_top, fill=0)
 
-        ui_draw.rectangle([tx, 62, rx - 1, 63], fill=0)
+# ---------------------------------------------------------------------------------------------
+# Portrait now-playing (Apple HIG "Now Playing"): artwork -> title/subtitle -> Up Next on top,
+# progress + glyph-only transport anchored to the bottom edge. Geometry is fixed per profile so
+# firmware tap zones (NP_* in core/now_playing_hit.h, protocol/spec.md) can mirror it exactly.
+# ---------------------------------------------------------------------------------------------
+_PICO_UI_SCALE = PICO_WIRE_H / BSP_W  # 684 / 480 = 1.425
+NOW_PLAYING_ROWS = 3
 
-        title_src = model.track_title or model.album_name or ("就绪" if lang == "zh" else "Ready")
-        lines, f_title = _wrap_title(ui_draw, title_src, tw, size_large=40, size_small=26, max_lines=2)
-        line_h = 48 if len(lines) == 1 and f_title.size >= 38 else 34
-        artist_str = _truncate_text(ui_draw, model.artist, f_artist, tw)
-        block_h = len(lines) * line_h + (36 if artist_str else 0)
-        ty = 64 + max(16, (324 - block_h) // 2)
 
-        for ln in lines:
-            ui_draw.text((tx, ty), ln, fill=0, font=f_title)
-            ty += line_h
-        if artist_str:
-            ui_draw.text((tx, ty + 8), artist_str, fill=0, font=f_artist)
+@dataclass(frozen=True)
+class NowPlayingLayout:
+    w: int
+    h: int
+    k: float
+    title_y: int
+    sub_y: int
+    header_y: int
+    list_top: int
+    row_h: int
+    rows: int
+    bar_y: int
+    bar_h: int
+    cap_y: int
+    ctrl_top: int
+    ctrl_h: int
+    tap_ctrl_top: int  # transport tap zone starts slightly above the glyph row
 
-        inv_draw.rectangle([0, 432, w - 1, h - 1], fill=0)
-        if lang == "zh":
-            _draw_text_centered_y(inv_draw, 20, 432, 48, "私人唱片架", f_bar_cjk, fill=255)
-        else:
-            _draw_text_centered_y(inv_draw, 20, 432, 48, "PAPERCRATE", f_mono_b, fill=255)
-        if model.battery_pct is not None:
-            _draw_bottom_battery(
-                inv_draw, rx, 432, 48, model.battery_pct, model.ext_power,
-                lang, f_mono_b, f_bar_cjk, icon_y=450, icon_gap=8, icon_scale=1.0,
-            )
-        inv_rects.append((0, 432, w, h))
-    else:
-        tx, tw = 24, 432
-        rx = tx + tw  # 456
-        meta_w = 424
-        cx = w // 2  # 240
+    def s(self, v: float) -> int:
+        return int(round(v * self.k))
 
-        f_header_zh = _load_font(16, bold=True)
-        f_meta_cf = _load_font(17, bold=False)
 
-        # Minimal top header (y=18..46)
-        if lang == "zh":
-            _draw_cjk_aligned_centered_y(ui_draw, tx, 18, 28, "私人唱片架", f_header_zh, fill=0)
-            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
-            shelf_idx_txt = f"第 {album_number} / {max(1, model.album_count):02d} 张"
-            idx_w = int(round(_measure_cjk_aligned_text(ui_draw, shelf_idx_txt, f_idx_zh)))
-            _draw_cjk_aligned_centered_y(ui_draw, rx - idx_w, 18, 28, shelf_idx_txt, f_idx_zh, fill=0)
-        else:
-            _draw_text_centered_y(ui_draw, tx, 18, 28, "COVER FLOW", f_mono_top, fill=0)
-            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
-            shelf_idx_txt = f"{album_number} / {max(1, model.album_count):02d}"
-            idx_w = int(round(ui_draw.textlength(shelf_idx_txt, font=f_mono_top)))
-            _draw_text_centered_y(ui_draw, rx - idx_w, 18, 28, shelf_idx_txt, f_mono_top, fill=0)
-
-        # Classic Cover Flow centered album typography (y=512..668)
-        album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
-        lines, f_album = _wrap_title(ui_draw, album_src, meta_w, size_large=32, size_small=24, max_lines=2)
-        line_h = 40 if len(lines) == 1 and f_album.size >= 30 else 32
-        ty = 512
-        for ln in lines:
-            lw = int(round(ui_draw.textlength(ln, font=f_album)))
-            ui_draw.text((cx - lw // 2, ty), ln, fill=0, font=f_album)
-            ty += line_h
-
-        artist_str = _truncate_text(ui_draw, model.artist, f_artist, meta_w)
-        if artist_str:
-            aw = int(round(ui_draw.textlength(artist_str, font=f_artist)))
-            ui_draw.text((cx - aw // 2, ty + 8), artist_str, fill=0, font=f_artist)
-            ty += 38
-
-        _, ym_display = _format_publish_time(model.publish_time, language=lang)
-        meta_raw = _format_portrait_meta_line(ym_display, model.track_count, lang)
-        if meta_raw:
-            if lang == "zh":
-                meta_str = _truncate_cjk_aligned_text(ui_draw, meta_raw, f_meta_cf, meta_w)
-                mw = int(round(_measure_cjk_aligned_text(ui_draw, meta_str, f_meta_cf)))
-                _draw_cjk_aligned_text(ui_draw, cx - mw // 2, ty + 12, meta_str, f_meta_cf, fill=0)
-            else:
-                meta_str = _truncate_text(ui_draw, meta_raw, f_meta_cf, meta_w)
-                mw = int(round(ui_draw.textlength(meta_str, font=f_meta_cf)))
-                ui_draw.text((cx - mw // 2, ty + 12), meta_str, fill=0, font=f_meta_cf)
-
-        inv_draw.rectangle([0, 752, w - 1, h - 1], fill=0)
-        if lang == "zh":
-            _draw_text_centered_y(inv_draw, tx, 752, 48, "横置放入播放", f_bar_cjk, fill=255)
-        else:
-            _draw_text_centered_y(inv_draw, tx, 752, 48, "Rotate to play", f_bar_en, fill=255)
-        if model.battery_pct is not None:
-            _draw_bottom_battery(
-                inv_draw, rx, 752, 48, model.battery_pct, model.ext_power,
-                lang, f_mono_b, f_bar_cjk, icon_y=770, icon_gap=8, icon_scale=1.0,
-            )
-        inv_rects.append((0, 752, w, h))
-
-    canvas = (
-        _finalize_pico_gray16_canvas(ui_layer, inv_layer, inv_rects)
-        if fmt == "gray16"
-        else _finalize_canvas(ui_layer, inv_layer, inv_rects)
+def _make_now_playing_layout(
+    w: int,
+    h: int,
+    k: float,
+    title_y: int,
+    rows: int = NOW_PLAYING_ROWS,
+    row_h: int = 40,
+    sub_gap: int = 38,
+    section_gap: int = 40,
+    header_gap: int = 30,
+) -> NowPlayingLayout:
+    """Vertical rhythm of the portrait player; gaps are in Sticky units and scaled by `k`."""
+    s = lambda v: int(round(v * k))  # noqa: E731  (8-pt grid in Sticky units)
+    sub_y = title_y + s(sub_gap)
+    header_y = sub_y + s(section_gap)
+    list_top = header_y + s(header_gap)
+    ctrl_h = s(72)  # >= 44 pt hit target
+    ctrl_top = h - s(24) - ctrl_h
+    cap_y = ctrl_top - s(8) - s(13)
+    bar_h = max(4, s(5))
+    bar_y = cap_y - s(8) - bar_h
+    return NowPlayingLayout(
+        w=w, h=h, k=k, title_y=title_y, sub_y=sub_y, header_y=header_y, list_top=list_top,
+        row_h=s(row_h), rows=rows, bar_y=bar_y, bar_h=bar_h, cap_y=cap_y,
+        ctrl_top=ctrl_top, ctrl_h=ctrl_h, tap_ctrl_top=ctrl_top - s(16),
     )
-    if orient == "landscape":
-        _paste_jewelcase_cover(canvas, model, DEFAULT_PROFILE, orient, fmt)
-    else:
-        _paste_sticky_coverflow_stage(canvas, model, fmt)
+
+
+NOW_PLAYING_LAYOUT: dict[str, NowPlayingLayout] = {
+    # Sticky: text starts below the dithered gray4 cast shadow (portrait stage_h = 373). The 800 px
+    # panel fits two roomy Up Next rows; the space a third row took goes to the gaps between blocks.
+    DEFAULT_PROFILE: _make_now_playing_layout(
+        BSP_W, BSP_H, 1.0, title_y=380, rows=2, row_h=46, sub_gap=40, section_gap=54, header_gap=32,
+    ),
+    # Read Pico: tight gray16 shadow, so text starts 24 pt below the case bottom edge (539).
+    PICO_PROFILE: _make_now_playing_layout(PICO_WIRE_H, PICO_WIRE_W, _PICO_UI_SCALE, title_y=573),
+}
+
+
+def _np_backward(draw: ImageDraw.ImageDraw, cx: int, cy: int, u: int) -> None:
+    """SF Symbols-style backward.fill: two left-pointing triangles meeting at the centre."""
+    a = int(u * 1.15)
+    draw.polygon([(cx, cy - u), (cx, cy + u), (cx - a, cy)], fill=0)
+    draw.polygon([(cx + a, cy - u), (cx + a, cy + u), (cx, cy)], fill=0)
+
+
+def _np_forward(draw: ImageDraw.ImageDraw, cx: int, cy: int, u: int) -> None:
+    a = int(u * 1.15)
+    draw.polygon([(cx, cy - u), (cx, cy + u), (cx + a, cy)], fill=0)
+    draw.polygon([(cx - a, cy - u), (cx - a, cy + u), (cx, cy)], fill=0)
+
+
+def _np_pause(draw: ImageDraw.ImageDraw, cx: int, cy: int, u: int) -> None:
+    bw, gap, r = int(u * 0.55), int(u * 0.5), max(2, int(u * 0.14))
+    draw.rounded_rectangle([cx - gap // 2 - bw, cy - u, cx - gap // 2, cy + u], radius=r, fill=0)
+    draw.rounded_rectangle([cx + gap // 2, cy - u, cx + gap // 2 + bw, cy + u], radius=r, fill=0)
+
+
+def _np_play(draw: ImageDraw.ImageDraw, cx: int, cy: int, u: int) -> None:
+    draw.polygon([(cx - int(u * 0.7), cy - u), (cx - int(u * 0.7), cy + u), (cx + u, cy)], fill=0)
+
+
+def _render_now_playing(model: RenderModel, profile: str, fmt: str) -> Image.Image:
+    lay = NOW_PLAYING_LAYOUT[profile]
+    s = lay.s
+    w, h = lay.w, lay.h
+    zh = normalize_language(model.language) == "zh"
+    mid = {"gray16": 102, "gray4": 85}.get(fmt, 0)     # secondary label
+    light = {"gray16": 187, "gray4": 170}.get(fmt, 0)  # separators / track remainder
+
+    canvas = Image.new("L", (w, h), 255)
+    _paste_jewelcase_cover(canvas, model, profile, "portrait", fmt)
     draw = ImageDraw.Draw(canvas)
 
-    if orient == "landscape":
-        draw.line([(436, 16), (436, 415)], fill=light_gray, width=1)
-        if model.track_count > 0:
-            draw.line([(tx, 388), (rx - 1, 388)], fill=light_gray, width=1)
-            _draw_track_ticks(draw, tx, 404, tw, model.track_index, model.track_count, light_gray)
-    else:
-        if model.album_count > 1:
-            # Minimalist Cover Flow shelf scrubber (y=696..704, x=104..376)
-            track_x0, track_y0, track_w, track_h = 104, 696, 272, 8
-            track_fill = 170 if fmt == "gray4" else 255
-            track_outline = 85 if fmt == "gray4" else 0
-            draw.rounded_rectangle(
-                [track_x0, track_y0, track_x0 + track_w - 1, track_y0 + track_h - 1],
-                radius=4,
-                fill=track_fill,
-                outline=track_outline,
-                width=1,
-            )
-            total = model.album_count
-            idx = max(0, min(total - 1, model.album_index)) if model.album_index >= 0 else 0
-            thumb_w = max(32, min(96, track_w // total))
-            thumb_x = track_x0 + int(round((track_w - thumb_w) * (idx / (total - 1))))
-            draw.rounded_rectangle(
-                [thumb_x, track_y0, thumb_x + thumb_w - 1, track_y0 + track_h - 1],
-                radius=4,
-                fill=0,
-            )
-            chev_col = 85 if fmt == "gray4" else 0
-            draw.line([(85, 694), (79, 700), (85, 706)], fill=chev_col, width=2)
-            draw.line([(395, 694), (401, 700), (395, 706)], fill=chev_col, width=2)
+    tx = s(24)
+    tw = w - 2 * tx
+    rx = tx + tw
+    f_title = _load_font(s(28), bold=True)
+    f_sub = _load_font(s(19))
+    f_cap = _load_font(s(13))
+    f_hdr = _load_font(s(17), bold=True)
+    f_row = _load_font(s(18))
+    f_num = _load_font(s(16))
+
+    # Title (primary) + "artist — album" (secondary), leading aligned.
+    title = model.track_title or model.album_name or ("就绪" if zh else "Ready")
+    draw.text((tx, lay.title_y), _truncate_text(draw, title, f_title, tw), fill=0, font=f_title)
+    parts = [model.artist] + ([model.album_name] if model.album_name and model.album_name != title else [])
+    sub = " — ".join(p for p in parts if p)
+    if sub:
+        draw.text((tx, lay.sub_y), _truncate_text(draw, sub, f_sub, tw), fill=mid, font=f_sub)
+
+    # Up Next: bold section header, numbered rows with inset hairline separators.
+    if model.up_next:
+        draw.text((tx, lay.header_y), "接下来播放" if zh else "Up Next", fill=0, font=f_hdr)
+        num_w = s(36)
+        for i, name in enumerate(model.up_next[: lay.rows]):
+            y = lay.list_top + i * lay.row_h
+            draw.line([(tx + num_w, y), (rx - 1, y)], fill=light, width=1)
+            cy = y + lay.row_h // 2
+            num = str(model.track_index + 2 + i)
+            draw.text((tx + s(20) - draw.textlength(num, font=f_num) / 2, cy - f_num.size * 0.62),
+                      num, fill=mid, font=f_num)
+            draw.text((tx + num_w, cy - f_row.size * 0.62),
+                      _truncate_text(draw, name, f_row, tw - num_w - s(8)), fill=0, font=f_row)
+
+    # Album position capsule (no knob; e-paper cannot animate elapsed time) + caption labels.
+    if model.track_count > 0:
+        pos = max(1, min(model.track_index + 1, model.track_count))
+        r = lay.bar_h // 2
+        if fmt == "mono":
+            mid_y = lay.bar_y + lay.bar_h // 2
+            draw.line([(tx, mid_y), (rx - 1, mid_y)], fill=0, width=1)
+        else:
+            draw.rounded_rectangle([tx, lay.bar_y, rx - 1, lay.bar_y + lay.bar_h], radius=r, fill=light)
+        draw.rounded_rectangle([tx, lay.bar_y, tx + int(tw * pos / model.track_count), lay.bar_y + lay.bar_h],
+                               radius=r, fill=0)
+        left = f"第 {pos} 首" if zh else f"Track {pos}"
+        right = f"共 {model.track_count} 首" if zh else f"of {model.track_count}"
+        draw.text((tx, lay.cap_y), left, fill=mid, font=f_cap)
+        draw.text((rx - draw.textlength(right, font=f_cap), lay.cap_y), right, fill=mid, font=f_cap)
+
+    # Glyph-only transport; each third of the width is one tap target (firmware NP_* zones).
+    cy = lay.ctrl_top + lay.ctrl_h // 2
+    _np_backward(draw, tx + int(tw * 0.18), cy, s(15))
+    (_np_pause if model.playing else _np_play)(draw, tx + int(tw * 0.5), cy, s(22))
+    _np_forward(draw, tx + int(tw * 0.82), cy, s(15))
+
+    if model.battery_pct is not None:
+        if profile == PICO_PROFILE:
+            _draw_corner_battery(draw, w - 34, 30, model.battery_pct, model.ext_power, scale=1.75)
+        else:
+            _draw_corner_battery(draw, w - 24, 22, model.battery_pct, model.ext_power)
+
+    if fmt == "gray4":
+        return _quantize_gray4_l(canvas)
+    if fmt == "gray16":
+        return _quantize_gray16_l(canvas)
+    return canvas.convert("1", dither=Image.Dither.NONE).convert("L")
+
+
+def _render_sticky_landscape_image(model: RenderModel, fmt: str) -> Image.Image:
+    """Sticky landscape: Cover Flow record shelf with album title + artist below the stage."""
+    w, h = 800, 480
+    lang = normalize_language(model.language)
+    f_artist = _load_font(22, bold=False)
+
+    # Layer 1: pure-black text on white (threshold v < 165 -> 0); no inverted elements here.
+    ui_layer = Image.new("L", (w, h), 255)
+    ui_draw = ImageDraw.Draw(ui_layer)
+    inv_layer = Image.new("L", (w, h), 0)
+
+    # Album title + artist centered below the enlarged Cover Flow stage (y=388..458).
+    cx, meta_w = w // 2, 640
+    album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
+    lines, f_album = _wrap_title(ui_draw, album_src, meta_w, size_large=30, size_small=24, max_lines=1)
+    _draw_centered_line(ui_draw, cx, 390, lines[0] if lines else "", f_album, meta_w)
+    if model.artist:
+        _draw_centered_line(ui_draw, cx, 430, model.artist, f_artist, meta_w)
+
+    canvas = _finalize_canvas(ui_layer, inv_layer, [])
+    _paste_coverflow_stage(canvas, model, fmt)
+    draw = ImageDraw.Draw(canvas)
+    if model.battery_pct is not None:
+        _draw_corner_battery(draw, w - 24, 16, model.battery_pct, model.ext_power)
 
     return _quantize_gray4_l(canvas) if fmt == "gray4" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
 
-def _render_pico_card_image(model: RenderModel, orient: str, fmt: str) -> Image.Image:
-    """Render Swiss-grid card for Read Pico 4.7" (1216x684 landscape or 684x1216 portrait)."""
-    w, h = (PICO_WIRE_W, PICO_WIRE_H) if orient == "landscape" else (PICO_WIRE_H, PICO_WIRE_W)
-    light_gray = 170 if fmt == "gray16" else 0
+def _render_pico_landscape_image(model: RenderModel, fmt: str) -> Image.Image:
+    """Read Pico landscape: scaled Cover Flow record shelf mirroring Sticky."""
+    w, h = PICO_WIRE_W, PICO_WIRE_H
     lang = normalize_language(model.language)
-
-    f_mono_b = _load_mono_font(22, bold=True)
-    f_mono_top = _load_mono_font(22, bold=True)
-    f_badge = _load_font(22, bold=True) if lang == "zh" else _load_mono_font(20, bold=True)
-    f_idx_zh = _load_font(22, bold=True)
     f_artist = _load_font(32, bold=False)
-    f_meta = _load_font(24, bold=False)
-    f_bar_cjk = _load_font(24, bold=True)
-    f_bar_en = _load_font(24, bold=True)
 
     ui_layer = Image.new("L", (w, h), 255)
     ui_draw = ImageDraw.Draw(ui_layer)
-
     inv_layer = Image.new("L", (w, h), 0)
-    inv_draw = ImageDraw.Draw(inv_layer)
-    inv_rects: list[tuple[int, int, int, int]] = []
 
-    if orient == "landscape":
-        # 1216 x 684 desktop player view: left floating cover stage + right typography + 64px bottom bar
-        tx, tw = 648, 536
-        rx = tx + tw  # 1184
-        bar_top = 620
-
-        badge_h = 44
-        if model.playing:
-            bw = _measure_status_badge_width(inv_draw, True, f_badge, pad_x=16, icon_w=16, gap=10, language=lang)
-            _draw_status_badge(inv_draw, tx, 28, True, f_badge, h=badge_h, pad_x=16, icon_w=16, gap=10, language=lang)
-            inv_rects.append((tx, 28, tx + bw, 28 + badge_h))
-        else:
-            _draw_status_badge(ui_draw, tx, 28, False, f_badge, h=badge_h, pad_x=16, icon_w=16, gap=10, language=lang)
-
-        if model.track_count > 0:
-            trk_txt = f"{model.track_index + 1:02d} / {model.track_count:02d}"
-            trk_w = int(round(ui_draw.textlength(trk_txt, font=f_mono_top)))
-            _draw_text_centered_y(ui_draw, rx - trk_w, 28, badge_h, trk_txt, f_mono_top, fill=0)
-
-        ui_draw.rectangle([tx, 88, rx - 1, 90], fill=0)
-
-        title_src = model.track_title or model.album_name or ("就绪" if lang == "zh" else "Ready")
-        lines, f_title = _wrap_title(ui_draw, title_src, tw, size_large=56, size_small=38, max_lines=2)
-        line_h = 68 if len(lines) == 1 and f_title.size >= 52 else 50
-        artist_str = _truncate_text(ui_draw, model.artist, f_artist, tw)
-        block_h = len(lines) * line_h + (52 if artist_str else 0)
-        ty = 92 + max(24, (456 - block_h) // 2)
-
-        for ln in lines:
-            ui_draw.text((tx, ty), ln, fill=0, font=f_title)
-            ty += line_h
-        if artist_str:
-            ui_draw.text((tx, ty + 14), artist_str, fill=0, font=f_artist)
-
-        inv_draw.rectangle([0, bar_top, w - 1, h - 1], fill=0)
-        if lang == "zh":
-            _draw_text_centered_y(inv_draw, 24, bar_top, h - bar_top, "私人唱片架 · 小纸", f_bar_cjk, fill=255)
-        else:
-            _draw_text_centered_y(inv_draw, 24, bar_top, h - bar_top, "PAPERCRATE · READ PICO", f_mono_b, fill=255)
-        if model.battery_pct is not None:
-            _draw_bottom_battery(
-                inv_draw, rx, bar_top, h - bar_top, model.battery_pct, model.ext_power,
-                lang, f_mono_b, f_bar_cjk, icon_y=bar_top + 23, icon_gap=12, icon_scale=1.5,
-            )
-        inv_rects.append((0, bar_top, w, h))
-    else:
-        # 684 x 1216 portrait record sleeve view: top floating cover stage + metadata + 64px bottom bar
-        tx, tw = 34, 616
-        rx = tx + tw  # 650
-        bar_top = 1152
-
-        if lang == "zh":
-            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
-            shelf_idx_txt = f"第 {album_number} / {max(1, model.album_count):02d} 张"
-            _draw_cjk_aligned_text(ui_draw, tx, 712, shelf_idx_txt, f_idx_zh, fill=0)
-        else:
-            album_number = f"{model.album_index + 1:02d}" if model.album_index >= 0 else "--"
-            shelf_idx_txt = f"NO. {album_number} / {max(1, model.album_count):02d}"
-            ui_draw.text((tx, 712), shelf_idx_txt, fill=0, font=f_mono_b)
-
-        ym_short, ym_display = _format_publish_time(model.publish_time, language=lang)
-        if ym_short:
-            _draw_text_right(ui_draw, rx, 712, ym_short, f_mono_b, fill=0)
-
-        album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
-        lines, f_album = _wrap_title(ui_draw, album_src, tw, size_large=48, size_small=34, max_lines=2)
-        line_h = 60 if len(lines) == 1 and f_album.size >= 44 else 46
-        ty = 794
-        for ln in lines:
-            ui_draw.text((tx, ty), ln, fill=0, font=f_album)
-            ty += line_h
-
-        artist_str = _truncate_text(ui_draw, model.artist, f_artist, tw)
-        if artist_str:
-            ui_draw.text((tx, ty + 14), artist_str, fill=0, font=f_artist)
-            ty += 56
-
-        meta_raw = _format_portrait_meta_line(ym_display, model.track_count, lang)
-        if meta_raw:
-            if lang == "zh":
-                meta_str = _truncate_cjk_aligned_text(ui_draw, meta_raw, f_meta, tw)
-                _draw_cjk_aligned_text(ui_draw, tx, ty + 16, meta_str, f_meta, fill=0)
-            else:
-                meta_str = _truncate_text(ui_draw, meta_raw, f_meta, tw)
-                ui_draw.text((tx, ty + 16), meta_str, fill=0, font=f_meta)
-
-        inv_draw.rectangle([0, bar_top, w - 1, h - 1], fill=0)
-        if lang == "zh":
-            _draw_text_centered_y(inv_draw, tx, bar_top, h - bar_top, "横置放入播放", f_bar_cjk, fill=255)
-        else:
-            _draw_text_centered_y(inv_draw, tx, bar_top, h - bar_top, "Rotate to play", f_bar_en, fill=255)
-        if model.battery_pct is not None:
-            _draw_bottom_battery(
-                inv_draw, rx, bar_top, h - bar_top, model.battery_pct, model.ext_power,
-                lang, f_mono_b, f_bar_cjk, icon_y=bar_top + 23, icon_gap=12, icon_scale=1.5,
-            )
-        inv_rects.append((0, bar_top, w, h))
+    # Album title + artist centered below the scaled Cover Flow stage (stage height 547).
+    cx, meta_w = w // 2, 912
+    album_src = model.album_name or model.track_title or ("私人唱片架" if lang == "zh" else "PaperCrate")
+    lines, f_album = _wrap_title(ui_draw, album_src, meta_w, size_large=44, size_small=34, max_lines=1)
+    _draw_centered_line(ui_draw, cx, 556, lines[0] if lines else "", f_album, meta_w)
+    if model.artist:
+        _draw_centered_line(ui_draw, cx, 614, model.artist, f_artist, meta_w)
 
     canvas = (
-        _finalize_pico_gray16_canvas(ui_layer, inv_layer, inv_rects)
+        _finalize_pico_gray16_canvas(ui_layer, inv_layer, [])
         if fmt == "gray16"
-        else _finalize_canvas(ui_layer, inv_layer, inv_rects)
+        else _finalize_canvas(ui_layer, inv_layer, [])
     )
-    _paste_jewelcase_cover(canvas, model, PICO_PROFILE, orient, fmt)
+    _paste_coverflow_stage(canvas, model, fmt, _PICO_COVERFLOW)
     draw = ImageDraw.Draw(canvas)
-
-    if orient == "landscape":
-        draw.line([(620, 24), (620, 596)], fill=light_gray, width=2)
-        if model.track_count > 0:
-            draw.line([(tx, 558), (rx - 1, 558)], fill=light_gray, width=2)
-            _draw_track_ticks(draw, tx, 580, tw, model.track_index, model.track_count, light_gray, thick=6)
-    else:
-        draw.line([(tx, 756), (rx - 1, 756)], fill=light_gray, width=2)
+    if model.battery_pct is not None:
+        _draw_corner_battery(draw, w - 34, 22, model.battery_pct, model.ext_power, scale=1.75)
 
     return _quantize_gray16_l(canvas) if fmt == "gray16" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
@@ -1721,9 +1451,11 @@ def render_card_image(
     if orient not in ("landscape", "portrait"):
         raise ValueError(f"Unsupported orient: {orient}")
     prof = validate_profile_format(profile, fmt)
+    if orient == "portrait":
+        return _render_now_playing(model, prof.profile_id, fmt)
     if prof.profile_id == DEFAULT_PROFILE:
-        return _render_sticky_card_image(model, orient=orient, fmt=fmt)
-    return _render_pico_card_image(model, orient=orient, fmt=fmt)
+        return _render_sticky_landscape_image(model, fmt)
+    return _render_pico_landscape_image(model, fmt)
 
 
 def _model_cache_key(
@@ -1753,6 +1485,7 @@ def _model_cache_key(
         str(model.publish_time),
         str(model.battery_pct),
         str(int(model.ext_power)),
+        "\x1f".join(model.up_next),
     ):
         h.update(field.encode("utf-8", errors="replace"))
         h.update(b"\x00")

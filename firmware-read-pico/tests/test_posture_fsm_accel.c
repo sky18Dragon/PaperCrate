@@ -150,6 +150,26 @@ static void test_invalid_sample_resets_dwell(void)
     assert(fsm.invalid_streak == 2);
 }
 
+static void test_stalled_loop_cannot_confirm_from_one_sample(void)
+{
+    posture_fsm_t fsm;
+    posture_fsm_init(&fsm);
+    posture_event_t evt = POSTURE_EVT_NONE;
+    run_step_ms(&fsm, 3000, 0.96f, 0.02f, 0.20f, true, &evt, NULL);
+    assert(fsm.stable == POSTURE_PORTRAIT);
+
+    /* Main loop blocked 3 s on a gray16 fetch; the first samples afterwards read landscape. */
+    assert(posture_fsm_update_accel_only(&fsm, 3000, 0.02f, -0.92f, 0.35f, true) == POSTURE_EVT_NONE);
+    assert(posture_fsm_update_accel_only(&fsm, 50, 0.02f, -0.92f, 0.35f, true) == POSTURE_EVT_NONE);
+    assert(fsm.stable == POSTURE_PORTRAIT);
+
+    /* Still confirmed once consistent samples cover the normal dwell. */
+    evt = POSTURE_EVT_NONE;
+    run_step_ms(&fsm, 1300, 0.02f, -0.92f, 0.35f, true, &evt, NULL);
+    assert(fsm.stable == POSTURE_LANDSCAPE);
+    assert(evt == POSTURE_EVT_LANDSCAPE);
+}
+
 int main(void)
 {
     test_flat_desk();
@@ -158,6 +178,7 @@ int main(void)
     test_shaking_walking_jitter_rejected();
     test_rapid_rotation_blocked_by_dwell_and_cooldown();
     test_invalid_sample_resets_dwell();
-    printf("PASS: test_posture_fsm_accel (6 suites)\n");
+    test_stalled_loop_cannot_confirm_from_one_sample();
+    printf("PASS: test_posture_fsm_accel (7 suites)\n");
     return 0;
 }

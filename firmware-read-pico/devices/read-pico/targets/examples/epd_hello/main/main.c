@@ -3,14 +3,17 @@
  * - Factory VCOM check (`read_pico_init` + `read_pico_pmu_vcom_get`)
  * - SoftAP provisioning ("PaperCrate-Setup") + NVS
  * - 2.4 GHz Wi-Fi STA -> Mac Bridge HTTP/JSON + `read-pico-v1` gray16/mono frames
- * - Dedicated SC7A20H accelerometer-only posture FSM (tilt disabled in v1)
- * - CST836U swipe/tap + bezel KEY1/KEY2/KEY3 + 2s dwell auto-play
+ * - Dedicated SC7A20H accelerometer-only posture FSM (tilt disabled in v1):
+ *   landscape = Cover Flow record shelf (pause), portrait = now playing (play)
+ * - CST836U swipe/tap + bezel KEY1/KEY3: browse albums on the shelf, prev/next track while playing;
+ *   portrait taps hit prev / play-pause / next and the "Up Next" rows (core/now_playing_hit.h)
+ * - KEY2 short = play/pause in portrait, redraw on the shelf; long = setup portal;
+ *   2s preview dwell cues the album
  * - CW32L010 PMU telemetry & light-sleep without pausing Mac playback
  */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "bsp_epd.h"
@@ -23,6 +26,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mono_expand.h"
+#include "now_playing_hit.h"
 #include "net/pico_bridge_client.h"
 #include "net/pico_wifi.h"
 #include "posture_fsm.h"
@@ -47,6 +51,52 @@ static void log_heap_telemetry(const char *stage)
              stage, (unsigned)int_free, (unsigned)psram_free);
 }
 
+static void note_battery_reported(int *reported_pct, bool *reported_ext, const pico_battery_t *batt)
+{
+    *reported_pct = batt->valid ? (int)batt->soc_pct : -1;
+    *reported_ext = batt->ext_power;
+}
+
+/* Shelf (landscape) cues the album; the play posture (portrait) starts it right away. */
+static esp_err_t select_album_for_posture(const pico_wifi_cfg_t *cfg, int album_index, posture_t posture,
+                                          const pico_battery_t *batt, pico_bridge_state_t *st)
+{
+    return pico_bridge_select_album(cfg, "crate", album_index, posture_name(posture),
+                                    posture == PICO_PLAY_POSTURE, batt->valid, batt->soc_pct,
+                                    batt->ext_power, st);
+}
+
+/* Portrait now-playing action for a tap zone (or bezel KEY2 mapped to play/pause). */
+static esp_err_t handle_now_playing_hit(const pico_wifi_cfg_t *cfg, np_hit_t hit, posture_t posture,
+                                        const pico_battery_t *batt, pico_bridge_state_t *st)
+{
+    const char *pn = posture_name(posture);
+    const char *cmd = NULL;
+    switch (hit.kind) {
+    case NP_HIT_PREV:
+        cmd = "prev_track";
+        break;
+    case NP_HIT_NEXT:
+        cmd = "next_track";
+        break;
+    case NP_HIT_PLAY_PAUSE:
+        cmd = st->playing ? "pause" : "play";
+        break;
+    case NP_HIT_UP_NEXT: {
+        int track = now_playing_up_next_track(hit.row, st->track_index, st->track_count);
+        if (track < 0) return ESP_ERR_NOT_FOUND;
+        ESP_LOGI(TAG, "Now-playing Up Next row %d -> track %d", hit.row, track);
+        return pico_bridge_play_track(cfg, st->album_index, track, pn, batt->valid, batt->soc_pct,
+                                      batt->ext_power, st);
+    }
+    default:
+        return ESP_ERR_NOT_FOUND;
+    }
+    ESP_LOGI(TAG, "Now-playing -> %s", cmd);
+    return pico_bridge_send_cmd(cfg, cmd, "crate", st->album_index, pn, batt->valid, batt->soc_pct,
+                                batt->ext_power, st);
+}
+
 static void enter_setup_portal(bool landscape, const pico_wifi_cfg_t *existing)
 {
     ESP_LOGI(TAG, "Entering SoftAP setup mode (PaperCrate-Setup)");
@@ -57,7 +107,8 @@ static void enter_setup_portal(bool landscape, const pico_wifi_cfg_t *existing)
     pico_wifi_start_portal(existing);
 }
 
-static void connect_wifi_or_portal(bool landscape, const pico_wifi_cfg_t *cfg, bool ext_power, char *ip_buf, size_t ip_cap)
+static void connect_wifi(bool landscape, const pico_wifi_cfg_t *cfg, bool ext_power, bool portal_on_fail,
+                         char *ip_buf, size_t ip_cap)
 {
     char line1[96];
     char line2[96];
@@ -67,8 +118,11 @@ static void connect_wifi_or_portal(bool landscape, const pico_wifi_cfg_t *cfg, b
     pico_canvas_present_gray16(true);
 
     if (pico_wifi_connect(cfg, ext_power) != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
-        enter_setup_portal(landscape, cfg);
+        if (portal_on_fail) {
+            ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
+            enter_setup_portal(landscape, cfg);
+        }
+        ESP_LOGW(TAG, "Wi-Fi unavailable; reconnecting in background");
     }
     pico_wifi_get_ip(ip_buf, ip_cap);
 }
@@ -93,10 +147,6 @@ void app_main(void)
     ESP_ERROR_CHECK(pico_power_init(hw));
     if (pico_power_irq_init(xTaskGetCurrentTaskHandle(), PICO_NOTIFY_PMU_BIT) != ESP_OK) {
         ESP_LOGW(TAG, "IOE_INT IRQ init failed; power key falls back to level check");
-    }
-    if (hw && hw->touch_ready &&
-        pico_input_irq_init(xTaskGetCurrentTaskHandle(), PICO_NOTIFY_TOUCH_BIT) != ESP_OK) {
-        ESP_LOGW(TAG, "TP_INT IRQ init failed; touch falls back to loop polling");
     }
 
     uint8_t *rx_gray16 = heap_caps_malloc(BSP_EPD_GRAY16_FRAME_BYTES, MALLOC_CAP_SPIRAM);
@@ -142,6 +192,11 @@ void app_main(void)
     bool landscape_flip_180 = (landscape && fsm.landscape_flip_180);
     pico_canvas_set_flip180(landscape && landscape_flip_180);
     bool boot_key2 = hw && hw->touch_ready && pico_input_key2_held_at_boot(hw->touch);
+    /* Start the sampler only after the synchronous boot KEY2 probe has finished with the CST836U. */
+    if (hw && hw->touch_ready &&
+        pico_input_start(hw->touch, xTaskGetCurrentTaskHandle(), PICO_NOTIFY_TOUCH_BIT) != ESP_OK) {
+        ESP_LOGW(TAG, "Touch sampler task failed to start; touch and bezel keys unavailable");
+    }
     ESP_LOGI(TAG, "Boot posture=%s (landscape=%d flip180=%d) boot_key2=%d",
              posture_name(fsm.stable), landscape, landscape_flip_180, boot_key2);
     log_heap_telemetry("pre_wifi");
@@ -153,7 +208,7 @@ void app_main(void)
     }
 
     char ip_str[20] = {0};
-    connect_wifi_or_portal(landscape, &wifi_cfg, batt.ext_power, ip_str, sizeof(ip_str));
+    connect_wifi(landscape, &wifi_cfg, batt.ext_power, true, ip_str, sizeof(ip_str));
     ESP_LOGI(TAG, "Connected IP=%s, bridge=%s:%u", ip_str, wifi_cfg.host, wifi_cfg.port);
     log_heap_telemetry("post_wifi");
 
@@ -171,7 +226,7 @@ void app_main(void)
     bool retry_gray16 = false;
     bool retry_full_refresh = false;
     bool pending_confirm = false;
-    bool initial_posture_synced = false;
+    bool posture_synced = false; /* false: reconcile playback with the posture after the next health poll */
     int browse_idx = 0;
     int browse_shelf_ver = 0;
     int64_t preview_visible_us = 0;
@@ -199,7 +254,8 @@ void app_main(void)
             /* Woke up: reconnect Wi-Fi and force fresh sync + redraw */
             (void)pico_power_read_battery(hw, &batt);
             pico_power_set_ext_power(batt.ext_power);
-            connect_wifi_or_portal(landscape, &wifi_cfg, batt.ext_power, ip_str, sizeof(ip_str));
+            /* These credentials worked before sleep: treat a failure as an outage, not a setup problem. */
+            connect_wifi(landscape, &wifi_cfg, batt.ext_power, false, ip_str, sizeof(ip_str));
             last_frame_ver = -1;
             offline_misses = 0;
             shown_offline = false;
@@ -234,19 +290,20 @@ void app_main(void)
                 landscape_flip_180 = fsm.landscape_flip_180;
                 pico_canvas_set_flip180(landscape_flip_180);
                 pico_power_policy_mark_activity(&pwr_policy);
+                pending_confirm = false;
                 retry_gray16 = true;
                 retry_full_refresh = true;
-                int target_idx = pending_confirm ? browse_idx : bstate.album_index;
-                const char *action = pending_confirm ? "select_album" : "play";
-                pending_confirm = false;
-                ESP_LOGI(TAG, "Posture -> LANDSCAPE (flip180=%d X=%dmg Y=%dmg Z=%dmg idx=%d)",
-                         landscape_flip_180, acc.x_mg, acc.y_mg, acc.z_mg, target_idx);
+                ESP_LOGI(TAG, "Posture -> LANDSCAPE (pause, record shelf; flip180=%d X=%dmg Y=%dmg Z=%dmg)",
+                         landscape_flip_180, acc.x_mg, acc.y_mg, acc.z_mg);
+                if (!was_landscape) {
+                    posture_synced = false;
+                }
                 if (bstate.compatible) {
                     if (!was_landscape) {
-                        if (pico_bridge_send_cmd(&wifi_cfg, action, "crate", target_idx, "landscape",
+                        if (pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index, "landscape",
                                                  batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                            last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                            last_reported_ext_pwr = batt.ext_power;
+                            posture_synced = true;
+                            note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                             refresh_gray16 = true;
                             force_gc16 = true;
                         }
@@ -260,59 +317,67 @@ void app_main(void)
                 landscape_flip_180 = false;
                 pico_canvas_set_flip180(false);
                 pico_power_policy_mark_activity(&pwr_policy);
+                bool from_preview = pending_confirm;
+                int target_idx = from_preview ? browse_idx : bstate.album_index;
                 pending_confirm = false;
                 retry_gray16 = true;
                 retry_full_refresh = true;
-                ESP_LOGI(TAG, "Posture -> PORTRAIT (pause, X=%dmg Y=%dmg Z=%dmg)",
-                         acc.x_mg, acc.y_mg, acc.z_mg);
-                if (bstate.compatible &&
-                    pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index, "portrait",
-                                         batt.valid, batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
-                    last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                    last_reported_ext_pwr = batt.ext_power;
-                    refresh_gray16 = true;
-                    force_gc16 = true;
+                ESP_LOGI(TAG, "Posture -> PORTRAIT (play idx=%d, X=%dmg Y=%dmg Z=%dmg)",
+                         target_idx, acc.x_mg, acc.y_mg, acc.z_mg);
+                posture_synced = false;
+                if (bstate.compatible) {
+                    esp_err_t err = from_preview
+                        ? select_album_for_posture(&wifi_cfg, target_idx, PICO_PLAY_POSTURE, &batt, &bstate)
+                        : pico_bridge_send_cmd(&wifi_cfg, "play", "crate", target_idx, "portrait",
+                                               batt.valid, batt.soc_pct, batt.ext_power, &bstate);
+                    if (err == ESP_OK) {
+                        posture_synced = true;
+                        note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
+                        refresh_gray16 = true;
+                        force_gc16 = true;
+                    }
                 }
             }
         }
 
         /* 2. Touch swipe / tap & bezel KEY1/KEY2/KEY3 */
-        pico_input_event_t ie = (hw && hw->touch_ready)
-            ? pico_input_poll(hw->touch, landscape, landscape_flip_180, dt_ms)
-            : PICO_INPUT_NONE;
+        pico_input_evt_t in = {PICO_INPUT_NONE, 0, 0};
+        if (hw && hw->touch_ready) {
+            in = pico_input_poll(landscape, landscape_flip_180);
+        }
+        pico_input_event_t ie = in.type;
+        bool now_playing_live = !landscape && !shown_offline && !shown_incompatible;
         if (ie != PICO_INPUT_NONE || pico_input_is_active()) {
             pico_power_policy_mark_activity(&pwr_policy);
         }
 
+        /* Swipe left / KEY3 = forward (+1), swipe right / KEY1 = back (-1). */
+        int step = (ie == PICO_INPUT_SWIPE_LEFT || ie == PICO_INPUT_KEY3_SHORT) ? 1
+                 : (ie == PICO_INPUT_SWIPE_RIGHT || ie == PICO_INPUT_KEY1_SHORT) ? -1 : 0;
+
         if (ie == PICO_INPUT_KEY2_LONG) {
             enter_setup_portal(landscape, &wifi_cfg);
+        } else if (ie == PICO_INPUT_KEY2_SHORT && now_playing_live) {
+            /* Bezel KEY1/KEY2/KEY3 sit under the on-screen prev / play-pause / next row. */
+            np_hit_t play_pause = {NP_HIT_PLAY_PAUSE, -1};
+            if (handle_now_playing_hit(&wifi_cfg, play_pause, fsm.stable, &batt, &bstate) == ESP_OK) {
+                note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
+                refresh_gray16 = true;
+            }
         } else if (ie == PICO_INPUT_KEY2_SHORT) {
             pending_confirm = false;
             refresh_gray16 = true;
             force_gc16 = true;
-        } else if ((ie == PICO_INPUT_KEY1_SHORT || ie == PICO_INPUT_KEY3_SHORT) && bstate.album_count > 0) {
-            if (!pending_confirm) {
-                browse_idx = bstate.album_index;
-                browse_shelf_ver = bstate.shelf_ver;
-            }
-            browse_idx = (ie == PICO_INPUT_KEY3_SHORT)
-                ? (browse_idx + 1) % bstate.album_count
-                : (browse_idx < 0 ? bstate.album_count - 1 : (browse_idx - 1 + bstate.album_count) % bstate.album_count);
-            pending_confirm = true;
-            preview_visible_us = 0;
-            refresh_fast_browse = true;
-            ESP_LOGI(TAG, "Bezel %s -> preview idx=%d",
-                     (ie == PICO_INPUT_KEY3_SHORT) ? "KEY3" : "KEY1", browse_idx);
-        } else if (ie == PICO_INPUT_SWIPE_LEFT || ie == PICO_INPUT_SWIPE_RIGHT) {
-            if (landscape) {
+        } else if (step != 0) {
+            const char *src = (ie == PICO_INPUT_SWIPE_LEFT || ie == PICO_INPUT_SWIPE_RIGHT) ? "swipe" : "bezel";
+            if (!landscape) {
                 pending_confirm = false;
-                const char *track_cmd = (ie == PICO_INPUT_SWIPE_LEFT) ? "next_track" : "prev_track";
-                ESP_LOGI(TAG, "Landscape swipe -> %s", track_cmd);
+                const char *track_cmd = (step > 0) ? "next_track" : "prev_track";
+                ESP_LOGI(TAG, "Portrait %s -> %s", src, track_cmd);
                 if (pico_bridge_send_cmd(&wifi_cfg, track_cmd, "crate", bstate.album_index,
                                          posture_name(fsm.stable), batt.valid, batt.soc_pct,
                                          batt.ext_power, &bstate) == ESP_OK) {
-                    last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                    last_reported_ext_pwr = batt.ext_power;
+                    note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                     refresh_gray16 = true;
                 }
             } else if (bstate.album_count > 0) {
@@ -320,23 +385,25 @@ void app_main(void)
                     browse_idx = bstate.album_index;
                     browse_shelf_ver = bstate.shelf_ver;
                 }
-                browse_idx = (ie == PICO_INPUT_SWIPE_LEFT)
+                browse_idx = (step > 0)
                     ? (browse_idx + 1) % bstate.album_count
                     : (browse_idx < 0 ? bstate.album_count - 1 : (browse_idx - 1 + bstate.album_count) % bstate.album_count);
                 pending_confirm = true;
                 preview_visible_us = 0;
                 refresh_fast_browse = true;
-                ESP_LOGI(TAG, "Portrait swipe -> preview idx=%d", browse_idx);
+                ESP_LOGI(TAG, "Shelf %s -> preview album idx=%d", src, browse_idx);
             }
         } else if (ie == PICO_INPUT_TAP && pending_confirm && preview_visible_us > 0) {
             pending_confirm = false;
-            if (pico_bridge_send_cmd(&wifi_cfg, "select_album", "crate", browse_idx,
-                                     posture_name(fsm.stable), batt.valid, batt.soc_pct,
-                                     batt.ext_power, &bstate) == ESP_OK) {
-                last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                last_reported_ext_pwr = batt.ext_power;
+            if (select_album_for_posture(&wifi_cfg, browse_idx, fsm.stable, &batt, &bstate) == ESP_OK) {
+                note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                 refresh_gray16 = true;
             }
+        } else if (ie == PICO_INPUT_TAP && now_playing_live &&
+                   handle_now_playing_hit(&wifi_cfg, now_playing_hit(in.x, in.y), fsm.stable, &batt,
+                                          &bstate) == ESP_OK) {
+            note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
+            refresh_gray16 = true;
         }
 
         /* 3. 2-second dwell auto-confirm */
@@ -349,11 +416,8 @@ void app_main(void)
         if (pending_confirm && preview_visible_us > 0 &&
             esp_timer_get_time() - preview_visible_us >= DWELL_CONFIRM_MS * 1000LL) {
             pending_confirm = false;
-            if (pico_bridge_send_cmd(&wifi_cfg, "select_album", "crate", browse_idx,
-                                     posture_name(fsm.stable), batt.valid, batt.soc_pct,
-                                     batt.ext_power, &bstate) == ESP_OK) {
-                last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                last_reported_ext_pwr = batt.ext_power;
+            if (select_album_for_posture(&wifi_cfg, browse_idx, fsm.stable, &batt, &bstate) == ESP_OK) {
+                note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                 refresh_gray16 = true;
             }
         }
@@ -367,30 +431,31 @@ void app_main(void)
             esp_err_t herr = pico_bridge_poll_health(&wifi_cfg, &bstate);
             if (herr == ESP_OK && bstate.online && bstate.compatible) {
                 offline_misses = 0;
-                if (!initial_posture_synced) {
-                    initial_posture_synced = true;
-                    if (fsm.stable == POSTURE_LANDSCAPE && !bstate.playing) {
+                if (!posture_synced) {
+                    if (fsm.stable == PICO_PLAY_POSTURE && !bstate.playing) {
+                        ESP_LOGI(TAG, "Portrait sync -> play album %d", bstate.album_index);
                         if (pico_bridge_send_cmd(&wifi_cfg, "play", "crate", bstate.album_index,
-                                                 "landscape", batt.valid, batt.soc_pct,
-                                                 batt.ext_power, &bstate) == ESP_OK) {
-                            last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                            last_reported_ext_pwr = batt.ext_power;
-                            refresh_gray16 = true;
-                        }
-                    } else if (fsm.stable == POSTURE_PORTRAIT && bstate.playing) {
-                        if (pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
                                                  "portrait", batt.valid, batt.soc_pct,
                                                  batt.ext_power, &bstate) == ESP_OK) {
-                            last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                            last_reported_ext_pwr = batt.ext_power;
+                            posture_synced = true;
+                            note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
+                            refresh_gray16 = true;
+                        }
+                    } else if (fsm.stable == PICO_SHELF_POSTURE && bstate.playing) {
+                        ESP_LOGI(TAG, "Landscape shelf sync -> pause");
+                        if (pico_bridge_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
+                                                 "landscape", batt.valid, batt.soc_pct,
+                                                 batt.ext_power, &bstate) == ESP_OK) {
+                            posture_synced = true;
+                            note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                             refresh_gray16 = true;
                         }
                     } else {
+                        posture_synced = true;
                         if (pico_bridge_send_cmd(&wifi_cfg, "heartbeat", "crate", bstate.album_index,
                                                  posture_name(fsm.stable), batt.valid, batt.soc_pct,
                                                  batt.ext_power, &bstate) == ESP_OK) {
-                            last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                            last_reported_ext_pwr = batt.ext_power;
+                            note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                         }
                     }
                 }
@@ -415,6 +480,7 @@ void app_main(void)
                 offline_misses++;
                 if (offline_misses >= 3 && !shown_offline) {
                     shown_offline = true;
+                    pico_wifi_get_ip(ip_str, sizeof(ip_str));
                     pico_canvas_render_offline_overlay(landscape, ip_str, wifi_cfg.host, wifi_cfg.port);
                     pico_canvas_present_gray16(false);
                 }
@@ -435,7 +501,7 @@ void app_main(void)
             } else {
                 pending_confirm = false;
                 retry_gray16 = true;
-                poll_ms = PICO_HEALTH_POLL_PORTRAIT_MS;
+                poll_ms = PICO_HEALTH_POLL_SHELF_MS;
             }
         } else if (refresh_gray16 && bstate.compatible) {
             bool full_refresh = force_gc16 || retry_full_refresh || !had_first_frame;
@@ -465,15 +531,15 @@ void app_main(void)
                 pico_wifi_set_power_save(batt.ext_power);
                 pico_power_policy_mark_activity(&pwr_policy);
             }
-            bool batt_changed = batt.ext_power != last_reported_ext_pwr ||
-                batt.valid != (last_reported_batt_pct >= 0) ||
-                (batt.valid && abs((int)batt.soc_pct - last_reported_batt_pct) >= 2);
+            /* Report only icon-level / charger changes; the bridge bumps frame_ver and the
+             * regular health poll redraws, so drift inside one level never refreshes the panel. */
+            bool batt_changed = pico_power_policy_should_report_battery(
+                last_reported_batt_pct, last_reported_ext_pwr, batt.valid, batt.soc_pct, batt.ext_power);
             if (bstate.online && bstate.compatible && !pending_confirm && batt_changed) {
                 if (pico_bridge_send_cmd(&wifi_cfg, "heartbeat", "crate", bstate.album_index,
                                          posture_name(fsm.stable), batt.valid, batt.soc_pct,
                                          batt.ext_power, &bstate) == ESP_OK) {
-                    last_reported_batt_pct = batt.valid ? (int)batt.soc_pct : -1;
-                    last_reported_ext_pwr = batt.ext_power;
+                    note_battery_reported(&last_reported_batt_pct, &last_reported_ext_pwr, &batt);
                 }
             }
         }
@@ -484,12 +550,12 @@ void app_main(void)
             log_heap_telemetry("periodic");
         }
 
-        /* 8. P2: Auto portrait-idle Light-Sleep (preserving album cover, never pausing Mac) */
+        /* 8. P2: Auto shelf-idle Light-Sleep (preserving the shelf frame, never pausing Mac) */
         bool interaction_active = pending_confirm || pico_input_is_active() || (fsm.cand_ms > 0);
         pico_power_policy_tick(&pwr_policy, dt_ms, interaction_active);
         if (hw && hw->pmu_ready && pico_power_policy_should_auto_sleep(
                 &pwr_policy, fsm.stable, batt.ext_power, had_first_frame, interaction_active)) {
-            ESP_LOGI(TAG, "Portrait idle timeout reached; entering auto light-sleep (preserving cover, Mac playback NOT paused)");
+            ESP_LOGI(TAG, "Shelf idle timeout reached; entering auto light-sleep (preserving shelf, Mac playback NOT paused)");
             pico_bridge_client_deinit();
             pico_wake_reason_t wake = pico_power_enter_light_sleep(hw, true);
 

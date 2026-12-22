@@ -101,6 +101,9 @@ public final class CredentialSocketServer {
 
     private func handleClient(_ fd: Int32) {
         defer { Darwin.close(fd) }
+        // The client may time out and hang up while a Keychain prompt is open; fail the write instead of raising SIGPIPE.
+        var noSigPipe: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while data.count < 65536 {

@@ -20,14 +20,15 @@ class FileCredentialStore:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def load(self) -> str:
-        if not self.path.exists():
-            return ""
+    def read(self) -> str | None:
+        """Return the stored value, or None when the file is missing or unreadable."""
         try:
-            data = json.loads(self.path.read_text("utf-8"))
-            return str(data.get("cookie", ""))
+            return str(json.loads(self.path.read_text("utf-8"))["cookie"])
         except Exception:
-            return ""
+            return None
+
+    def load(self) -> str:
+        return self.read() or ""
 
     def save(self, cookie: str) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,18 +56,24 @@ class FileCredentialStore:
 
 
 class SocketCredentialStore:
-    """Unix-domain socket credential client backed by Swift KeychainStore in App Mode."""
+    """Unix-domain socket credential client backed by Swift KeychainStore in App Mode.
+
+    A change the app could not accept is kept in pending_store (an empty value means a pending delete)
+    and takes precedence until it is delivered. fallback_store is only read, and cleared on delete.
+    """
 
     def __init__(
         self,
         socket_path: Path,
         admin_token: str,
         fallback_store: CredentialStore | None = None,
+        pending_store: FileCredentialStore | None = None,
         timeout_s: float = 2.5,
     ) -> None:
         self.socket_path = socket_path
         self.admin_token = admin_token
         self.fallback_store = fallback_store
+        self.pending_store = pending_store
         self.timeout_s = timeout_s
 
     def _request(self, op: str, value: str | None = None) -> dict:
@@ -97,32 +104,44 @@ class SocketCredentialStore:
             raise RuntimeError(str(resp.get("error") or "Credential socket error"))
         return resp
 
-    def load(self) -> str:
+    def _write(self, cookie: str) -> None:
+        if cookie:
+            self._request("set", cookie)
+        else:
+            self._request("delete")
+
+    def _write_or_defer(self, cookie: str) -> None:
         try:
-            resp = self._request("get")
-            return str(resp.get("value") or "")
+            self._write(cookie)
         except Exception:
-            if self.fallback_store is not None:
-                return self.fallback_store.load()
-            return ""
+            if self.pending_store is None:
+                raise
+            self.pending_store.save(cookie)
+            return
+        if self.pending_store is not None:
+            self.pending_store.delete()
+
+    def load(self) -> str:
+        pending = self.pending_store.read() if self.pending_store is not None else None
+        if pending is not None:
+            try:
+                self._write(pending)
+                self.pending_store.delete()
+            except Exception:
+                pass  # Still undelivered; retried on the next load.
+            return pending
+        try:
+            return str(self._request("get").get("value") or "")
+        except Exception:
+            return self.fallback_store.load() if self.fallback_store is not None else ""
 
     def save(self, cookie: str) -> None:
-        try:
-            self._request("set", cookie)
-        except Exception:
-            if self.fallback_store is not None:
-                self.fallback_store.save(cookie)
-            else:
-                raise
+        self._write_or_defer(cookie)
 
     def delete(self) -> None:
-        try:
-            self._request("delete")
-        except Exception:
-            if self.fallback_store is not None:
-                self.fallback_store.delete()
-            else:
-                raise
+        self._write_or_defer("")
+        if self.fallback_store is not None:
+            self.fallback_store.delete()
 
 
 def migrate_legacy_cookie_if_needed(

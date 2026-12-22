@@ -125,6 +125,22 @@ static void test_continuous_rotation_cancels_tilt(void)
     printf("[PASS] test_continuous_rotation_cancels_tilt\n");
 }
 
+static void test_stalled_loop_cannot_confirm_from_one_sample(void)
+{
+    posture_fsm_t fsm;
+    posture_fsm_init(&fsm);
+    assert(step(&fsm, 60, 50, -0.942f, 0.087f, 0.398f, 0, 0, 0) == POSTURE_EVT_LANDSCAPE);
+
+    /* Main loop blocked 3 s on HTTP / EPD; the first sample afterwards reads portrait. */
+    assert(posture_fsm_update(&fsm, 3000, 0.05f, -0.94f, 0.34f, 0, 0, 0) == POSTURE_EVT_NONE);
+    assert(posture_fsm_update(&fsm, 50, 0.05f, -0.94f, 0.34f, 0, 0, 0) == POSTURE_EVT_NONE);
+    assert(fsm.stable == POSTURE_LANDSCAPE);
+
+    /* Still confirmed after the normal 800 ms of consistent samples. */
+    assert(step(&fsm, 16, 50, 0.05f, -0.94f, 0.34f, 0, 0, 0) == POSTURE_EVT_PORTRAIT);
+    printf("[PASS] test_stalled_loop_cannot_confirm_from_one_sample\n");
+}
+
 int main(void)
 {
     test_wooden_stand_landscape();
@@ -133,6 +149,7 @@ int main(void)
     test_bump_and_high_gyro_rejected();
     test_tilt_pulse_and_cooldown();
     test_continuous_rotation_cancels_tilt();
-    printf("All 6 posture_fsm tests PASSED.\n");
+    test_stalled_loop_cannot_confirm_from_one_sample();
+    printf("All 7 posture_fsm tests PASSED.\n");
     return 0;
 }

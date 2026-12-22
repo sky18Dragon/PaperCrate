@@ -23,12 +23,13 @@ PaperCrate separates album browsing from active listening across two physical po
 
 Driven by the onboard 6-axis IMU (`LSM6DS3TR-C`), Sticky automatically adapts its layout and behavior between two dedicated views:
 
-| Aspect | Portrait (`480×800`) · Album Sleeve | Landscape (`800×480`) · CD/DVD Player |
+| Aspect | Landscape (`800×480`) · Cover Flow Record Shelf | Portrait (`480×800`) · Now Playing |
 | --- | --- | --- |
-| **Experience Metaphor** | Holding a physical vinyl/CD jacket | Album loaded into a desktop player |
-| **Artwork** | Top full-bleed `480×480` 4-level grayscale cover | Left `400×400` 4-level grayscale cover |
-| **Displayed Info** | Shelf index (`NO. 01 / 14`), release date (`YYYY.MM`), album title (1–2 lines), artist, release & track summary (`发行于 YYYY年M月 · 收录 N 首`) | `PLAYING` / `PAUSED` badge, track index (`01 / 10`), current track title (1–2 lines), artist, segmented track progress bar |
-| **Bottom Bar** | `横置放入播放` + battery icon & `%` | `PAPERCRATE` + `USB` (on external power) + battery icon & `%` |
+| **Experience Metaphor** | Flipping through a shelf of records | Holding the CD you are listening to |
+| **Artwork** | Centered `300×300` hero sleeve flanked by up to 2 perspective-tilted neighbours per side with floor reflections | 3D acrylic jewel case with a `276×276` booklet cover |
+| **Displayed Info** | Album title and artist | Track title, artist — album, **Up Next** (next 2 tracks), album position bar (`Track 6` / `of 19`) |
+| **Controls** | Swipe / tilt to browse | Glyph-only prev / play-pause / next row at the bottom edge (Apple HIG Now Playing); tap an Up Next row to jump to it |
+| **Chrome** | No header or bottom bar; battery glyph (no percentage) in the top-right corner | No bottom bar; battery glyph (no percentage) in the top-right corner |
 
 ### Key Features
 
@@ -48,6 +49,7 @@ Driven by the onboard 6-axis IMU (`LSM6DS3TR-C`), Sticky automatically adapts it
   - The Mac advertises `_papercrate._tcp.local.` via mDNS. Sticky and Read Pico connect to the Mac address saved during Wi-Fi setup.
 - **SoftAP Provisioning & Power Management**:
   - Captive portal **`PaperCrate-Setup`** (`http://192.168.4.1`) with fast `2.4 GHz` Wi-Fi pre-scan and NVS persistence.
+  - Dropped Wi-Fi links reconnect in the background (`1 s` to `60 s` backoff); with saved credentials, an unused portal restarts after `5 min` to retry them.
   - Polls the `BQ27220` fuel gauge and USB-C external-power status every `15 s`, dynamically toggles Wi-Fi power-save mode on battery vs USB, and supports deep sleep with `AI` button wake.
 
 ---
@@ -88,14 +90,14 @@ NetEase Cloud Music ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ─┬�
 
 | Input | Action |
 | --- | --- |
-| **Place Horizontally (`phi <= 25°`, `800 ms`)** | Switch to `800×480` landscape player view and play/resume the selected album (immediately plays any pending portrait preview) |
-| **Stand Vertically (`phi >= 65°`, `800 ms`)** | Pause playback and switch to `480×800` portrait album-sleeve view |
+| **Place Horizontally (`phi <= 25°`, `800 ms`)** | Pause playback and switch to the `800×480` Cover Flow record shelf |
+| **Stand Vertically (`phi >= 65°`, `800 ms`)** | Switch to the `480×800` now-playing view and play/resume the selected album (immediately plays any pending shelf preview) |
 | **Lay Flat (`\|az\| > 0.88g`)** | Hold current playback state without triggering posture switches or tilt browsing |
-| **Landscape Swipe Left / Right** | Skip to **next / previous track** in the current album (or in `NeteaseMusic.app` when mirroring) |
-| **Landscape Gentle Tilt & Return (`22°..52°`)** | Browse next / previous album (`1-bit` fast preview), auto-playing and upgrading to 4-level grayscale after `2 s` dwell (or tap immediately) |
-| **Portrait Swipe Left / Right** | Browse next / previous album (`1-bit` fast preview), settling into 4-level grayscale after `2 s` dwell (or tap to confirm / place horizontally to play immediately) |
+| **Landscape Swipe Left / Right** | Browse next / previous album on the shelf (`1-bit` fast preview), settling into 4-level grayscale after `2 s` dwell (or tap to confirm / stand vertically to play immediately) |
+| **Landscape Gentle Tilt & Return (`22°..52°`)** | Browse next / previous album on the shelf, same as swiping |
+| **Portrait Swipe Left / Right** | Skip to **next / previous track** in the current album (or in `NeteaseMusic.app` when mirroring) |
 | **`UP` / `DOWN` Short Press** | Browse previous (`UP`) / next (`DOWN`) album in either orientation (`1-bit` preview → `2 s` dwell or tap to confirm) |
-| **Touch Tap** | Immediately confirm a pending album preview |
+| **Touch Tap** | Immediately confirm a pending album preview; in portrait, tap prev / play-pause / next or an **Up Next** row |
 | **`AI` Short Press** | Force a full 4-level grayscale refresh of the current screen |
 | **`AI` Hold 2 s** | Show sleep screen and enter deep sleep (press `AI` to wake) |
 | **`UP` Held at Boot / `UP + DOWN` Hold 2 s** | Enter `PaperCrate-Setup` Wi-Fi provisioning portal |
@@ -107,11 +109,12 @@ NetEase Cloud Music ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ─┬�
 
 | Input | Action |
 | --- | --- |
-| **Place Horizontally (90° CW USB-C on top or 90° CCW USB-C on bottom, `800 ms`)** | Auto-orient upright (`1216×684`), switch to landscape player, and play/resume |
-| **Stand Vertically (`KEY1`/`KEY2`/`KEY3` at bottom, `800 ms`)** | Pause playback and switch to `684×1216` portrait album-sleeve view |
-| **Landscape / Portrait Swipe Left / Right** | Landscape: next / previous track (direction-adapted for 90° CW/CCW); Portrait: browse album (`mono` `MODE_DU` → `2 s` dwell or tap upgrades to `gray16`) |
-| **`KEY1` / `KEY3` Short Press** | Previous (`KEY1`) / Next (`KEY3`) album (`mono` preview → `2 s` dwell or tap to confirm) |
-| **`KEY2` Short Press** | Manual full `gray16` (`MODE_GC16`) refresh |
+| **Place Horizontally (90° CW USB-C on top or 90° CCW USB-C on bottom, `800 ms`)** | Auto-orient upright (`1216×684`), pause playback, and show the Cover Flow record shelf (album title + artist, battery glyph top-right) |
+| **Stand Vertically (`KEY1`/`KEY2`/`KEY3` at bottom, `800 ms`)** | Switch to the `684×1216` now-playing jewel case view and play/resume (a pending shelf preview is selected and played) |
+| **Landscape Swipe Left / Right, `KEY3` / `KEY1`** | Browse next / previous album on the shelf (`mono` `MODE_DU` preview → `2 s` dwell or tap cues it in `gray16`) |
+| **Portrait Swipe Left / Right, `KEY3` / `KEY1`** | Skip to next / previous track |
+| **Portrait Tap** | Prev / play-pause / next row at the bottom edge, or an **Up Next** row to jump to that track |
+| **`KEY2` Short Press** | Portrait: play / pause; landscape shelf: manual full `gray16` (`MODE_GC16`) refresh |
 | **`KEY2` Hold `1.5 s` / Held at Boot** | Enter `PaperCrate-Setup` Wi-Fi provisioning portal |
 | **PMU Power Key Short Press** | Show `PAPERCRATE SLEEPING` and enter light sleep (**Mac playback continues uninterrupted**); press power key again to wake |
 
@@ -167,6 +170,22 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_mini_json && /tmp/test_mini_json
 
+core=firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core
+clang -std=c99 -Wall -Wextra -Werror -I"$core" firmware/tests/test_wifi_recovery.c \
+  -o /tmp/test_wifi_recovery && /tmp/test_wifi_recovery
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware/tests/stubs -Ifirmware/devices/reterminal-sticky/targets/bsp/include \
+  -I"$core/.." -I"$core/../ui" -I"$core" \
+  firmware/tests/test_epd_canvas_sleep.c "$core/../ui/epd_canvas.c" "$core/epd_refresh_policy.c" \
+  -o /tmp/test_epd_canvas_sleep && /tmp/test_epd_canvas_sleep
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+  firmware/tests/test_now_playing_hit.c \
+  firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/now_playing_hit.c \
+  -o /tmp/test_now_playing_hit && /tmp/test_now_playing_hit
+
 # Read Pico Host C99 unit tests (accel-only posture FSM, mono/gray16 180° helpers, mini_json)
 clang -std=c99 -Wall -Wextra -Werror \
   -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
@@ -185,6 +204,12 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware-read-pico/tests/test_mini_json.c \
   firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_pico_json && /tmp/test_pico_json
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+  firmware-read-pico/tests/test_now_playing_hit.c \
+  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/now_playing_hit.c \
+  -o /tmp/test_pico_np && /tmp/test_pico_np
 ```
 
 ### Mac Bridge CLI Mode & Tests
