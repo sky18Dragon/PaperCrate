@@ -20,6 +20,9 @@
 #define ACCEL_WIN_MAX_SPAN_G        0.16f
 
 #define POSTURE_STABLE_MS           800U
+/* One sample adds at most this much to the dwell timer, so a loop stalled on HTTP or an
+ * e-paper refresh cannot confirm a posture from a single sample (needs >= 4 samples). */
+#define POSTURE_MAX_STEP_MS         200U
 #define POSTURE_COOLDOWN_MS         1500U
 
 void posture_fsm_init(posture_fsm_t *fsm)
@@ -174,9 +177,9 @@ posture_event_t posture_fsm_update_accel_only(posture_fsm_t *fsm, uint32_t dt_ms
     if (cand != fsm->last_cand || (cand == POSTURE_LANDSCAPE && cand_flip != fsm->last_cand_flip_180)) {
         fsm->last_cand = cand;
         fsm->last_cand_flip_180 = cand_flip;
-        fsm->cand_ms = dt_ms;
+        fsm->cand_ms = (dt_ms > POSTURE_MAX_STEP_MS) ? POSTURE_MAX_STEP_MS : dt_ms;
     } else {
-        fsm->cand_ms += dt_ms;
+        fsm->cand_ms += (dt_ms > POSTURE_MAX_STEP_MS) ? POSTURE_MAX_STEP_MS : dt_ms;
     }
 
     if (fsm->cand_ms >= POSTURE_STABLE_MS &&

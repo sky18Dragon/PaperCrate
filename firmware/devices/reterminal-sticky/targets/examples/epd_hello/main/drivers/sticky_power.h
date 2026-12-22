@@ -29,7 +29,8 @@ esp_err_t sticky_power_register_key_notify(TaskHandle_t notify_task, uint32_t no
 bool sticky_ext_power_present(void);
 bool sticky_key_up_held_at_boot(void);
 bool sticky_keys_any_down(void);
-sticky_key_event_t sticky_keys_poll(uint32_t dt_ms);
+/* Edge-latched, timestamp-based key events; safe to call after a long main-loop stall. */
+sticky_key_event_t sticky_keys_poll(void);
 
 /* Ordered deep sleep: waits for GPIO4 release + debounce, holds power rails,
  * and enables EXT1 any-low wake on GPIO4 (plus GPIO7 IMU WoM when enable_imu_wake is true). */

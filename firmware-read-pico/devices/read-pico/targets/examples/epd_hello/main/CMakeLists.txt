@@ -5,6 +5,7 @@ idf_component_register(
         "core/posture_fsm.c"
         "core/mono_expand.c"
         "core/pico_power_policy.c"
+        "core/now_playing_hit.c"
         "net/pico_wifi.c"
         "net/pico_bridge_client.c"
         "drivers/pico_input.c"

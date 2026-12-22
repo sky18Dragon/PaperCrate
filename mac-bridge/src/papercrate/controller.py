@@ -47,6 +47,7 @@ from .credential_store import (
 from .epd_renderer import (
     DEFAULT_PROFILE,
     DISPLAY_PROFILES,
+    NOW_PLAYING_ROWS,
     RenderModel,
     get_display_profile,
     render_bsp_payload,
@@ -89,6 +90,11 @@ def _neighbor_album_indices(idx: int, count: int) -> tuple[list[int], list[int]]
     if count in (3, 4):
         return [(idx - 1) % count], [(idx + 1) % count]
     return [(idx - 1) % count, (idx - 2) % count], [(idx + 1) % count, (idx + 2) % count]
+
+
+def _wants_coverflow_neighbors(orient: str) -> bool:
+    """Every profile renders its Cover Flow record shelf (with neighbour sleeves) in landscape."""
+    return orient == "landscape"
 
 
 @dataclass
@@ -645,6 +651,12 @@ class PaperCrateController:
             self.state.artist = tracks[idx].artist
         self.state.frame_ver += 1
 
+    def _up_next_titles_locked(self) -> tuple[str, ...]:
+        if self.state.mode != "album_player" or not self._loaded_album_id or self._loaded_album_id != self.state.album_id:
+            return ()
+        start = self.state.track_index + 1
+        return tuple(t.name for t in self.player.tracks[start : start + NOW_PLAYING_ROWS])
+
     def _on_player_track_change(self, track_idx: int, playing: bool) -> None:
         with self._lock:
             if self.state.mode != "album_player":
@@ -834,7 +846,9 @@ class PaperCrateController:
 
         if action == "select_album":
             index = int(cmd.get("album_index", 0))
-            autoplay = cmd.get("posture") != "portrait"
+            # Current Sticky / Read Pico firmware sends an explicit autoplay flag; older
+            # firmware falls back to the legacy "landscape plays, portrait cues" posture rule.
+            autoplay = cmd["autoplay"] if "autoplay" in cmd else cmd.get("posture") != "portrait"
             return self.select_album("crate", index, autoplay=autoplay, shelf_ver=shelf_ver)
 
         if action in ("play", "pause", "next_track", "prev_track"):
@@ -894,6 +908,27 @@ class PaperCrateController:
 
             if action in ("next_track", "prev_track") and self.shelves.get("crate"):
                 return self.select_album("crate", max(0, self.state.album_index), autoplay=True)
+
+        if action == "play_track":
+            # Portrait "Up Next" tap: only honoured for the album the device is looking at.
+            try:
+                track_index = int(cmd["track_index"])
+                album_index = int(cmd.get("album_index", self.state.album_index))
+            except (KeyError, TypeError, ValueError):
+                return self.get_state_dict()
+            with self._lock:
+                current = (
+                    self.state.mode == "album_player"
+                    and album_index == self.state.album_index
+                    and (shelf_ver is None or shelf_ver == self.state.shelf_ver)
+                    and bool(self._loaded_album_id)
+                    and self._loaded_album_id == self.state.album_id
+                )
+            if current and self.player.play_track(track_index):
+                with self._lock:
+                    self._sync_player_track_locked()
+                self._emit_state()
+            return self.get_state_dict()
 
         return self.get_state_dict()
 
@@ -964,6 +999,7 @@ class PaperCrateController:
                     battery_pct=batt_pct,
                     ext_power=ext_pwr,
                     cover_bytes=self._current_cover,
+                    up_next=self._up_next_titles_locked(),
                     language=lang,
                 )
 
@@ -1009,7 +1045,7 @@ class PaperCrateController:
         model = self.build_render_model(
             shelf_kind=shelf_kind,
             index=index,
-            include_neighbors=(orient == "portrait" and prof.profile_id == DEFAULT_PROFILE),
+            include_neighbors=_wants_coverflow_neighbors(orient),
             device_id=device_id,
         )
         payload = render_bsp_payload(model, orient=orient, fmt=fmt, profile=prof.profile_id)
@@ -1025,7 +1061,7 @@ class PaperCrateController:
         effective_fmt = fmt or prof.default_fmt
         validate_profile_format(profile, effective_fmt)
         model = self.build_render_model(
-            include_neighbors=(orient == "portrait" and prof.profile_id == DEFAULT_PROFILE),
+            include_neighbors=_wants_coverflow_neighbors(orient),
         )
         img = render_card_image(model, orient=orient, fmt=effective_fmt, profile=prof.profile_id)
         buf = io.BytesIO()

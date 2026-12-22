@@ -48,6 +48,10 @@ jobs:
             firmware/tests/test_epd_canvas_sleep.c "$core/../ui/epd_canvas.c" "$core/epd_refresh_policy.c" \
             -o /tmp/test_epd_canvas_sleep && /tmp/test_epd_canvas_sleep
 
+          gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
+            firmware/tests/test_now_playing_hit.c "$core/now_playing_hit.c" \
+            -o /tmp/test_sticky_np && /tmp/test_sticky_np
+
       - name: Build ESP32-S3 Firmware (epd_hello)
         run: |
           source /opt/esp/idf/export.sh
@@ -118,6 +122,12 @@ jobs:
             firmware-read-pico/tests/test_mono_expand.c \
             firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mono_expand.c \
             -o /tmp/test_mono_expand && /tmp/test_mono_expand
+
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+            firmware-read-pico/tests/test_now_playing_hit.c \
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/now_playing_hit.c \
+            -o /tmp/test_pico_np && /tmp/test_pico_np
 
           target=firmware-read-pico/devices/read-pico/targets
           example="$target/examples/epd_hello"

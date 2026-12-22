@@ -103,12 +103,30 @@ Binary payload formats (native `1216×684` row-major, `wire_y` from `0..683`, `w
 ```
 
 Supported `action` values:
-- `"play"` — explicit resume/play (sent on stable `LANDSCAPE`, never toggle)
-- `"pause"` — explicit pause (sent on stable `PORTRAIT`, never toggle)
+- `"play"` — explicit resume/play (Sticky and Read Pico: stable `PORTRAIT`; never toggle)
+- `"pause"` — explicit pause (Sticky and Read Pico: stable `LANDSCAPE`; never toggle)
 - `"next_track"` / `"prev_track"` — skip track inside active playback
-- `"select_album"` — commit `shelf` (`"crate"`) + `album_index` after 2-second dwell or tap (`autoplay` is disabled when `posture == "portrait"`)
+- `"play_track"` — jump to `track_index` (0-based int, required) of the album being played; sent by a portrait "Up Next" row tap. Ignored unless `album_index` (and `shelf_ver`, when sent) match the current state and the album is loaded in the local player.
+- `"select_album"` — commit `shelf` (`"crate"`) + `album_index` after 2-second dwell or tap. Optional boolean `"autoplay"` decides whether playback starts; Sticky and Read Pico always send it (`true` only in portrait). When omitted (older firmware), playback starts unless `posture == "portrait"`.
 - `"switch_shelf"` — retained no-op compatibility action
 - `"heartbeat"` — periodic telemetry (`battery_pct`, `ext_pwr`, `posture`)
+
+### Portrait now-playing tap zones
+
+The portrait frame is an Apple-HIG style player: artwork, title, artist — album, an "Up Next" list of the
+next tracks (two on Sticky, three on Read Pico) (rendered from the player queue, absent outside the local album player), an album
+position bar, and a glyph-only prev / play-pause / next row anchored to the bottom edge. Firmware hit-tests
+taps in the portrait UI frame (origin top-left) with the constants in `core/now_playing_hit.h`, which
+`mac-bridge/tests/test_now_playing_zones.py` keeps equal to `NOW_PLAYING_LAYOUT` in the renderer:
+
+| Profile | Canvas | Up Next rows (`y`) | Transport row (`y >=`, split into thirds of the width) |
+| --- | --- | --- | --- |
+| `reterminal-sticky-v1` | `480×800` | `506 + 46·row`, rows `0..1` | `688`: prev / play-pause / next |
+| `read-pico-v1` | `684×1216` | `727 + 57·row`, rows `0..2` | `1056`: prev / play-pause / next |
+
+An Up Next row maps to `track_index + 1 + row` and is ignored past `track_count`. Play-pause sends `"pause"`
+while `playing`, otherwise `"play"`. Read Pico's bezel `KEY2` short press is play-pause in portrait (redraw on
+the landscape shelf), matching the on-screen row above `KEY1` / `KEY2` / `KEY3`.
 
 ---
 
@@ -167,7 +185,7 @@ Supported `action` values:
 
 Updated firmware invalidates its preview cache when `state.shelf_ver` changes. Index-based selection commands with an outdated `shelf_ver` return the latest state without committing the selection. Clients may omit the field to use the legacy index behavior.
 
-`battery_pct: null` reports an unknown battery reading. A change in battery percentage or external power advances `frame_ver`. Battery state is kept per device (by LAN address), so `frame_ver` advances only for the device whose reading changed; compare it for inequality with the last value the same device received.
+`battery_pct: null` reports an unknown battery reading. A change in battery percentage or external power advances `frame_ver`. Battery state is kept per device (by LAN address), so `frame_ver` advances only for the device whose reading changed; compare it for inequality with the last value the same device received. Sticky and Read Pico draw a 5-level battery glyph without a percentage label and only send a battery `heartbeat` when that level (20% steps, 2% hysteresis), external power, or reading validity changes.
 
 `cmd_id` is optional: 1–64 characters of `[0-9A-Za-z_-]`, new for every command and unchanged when the client resends it after a transport failure. The bridge runs each recent `cmd_id` once and answers a repeat with the current state. Commands without it are always executed.
 

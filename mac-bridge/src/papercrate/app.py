@@ -37,6 +37,7 @@ _ALLOWED_ACTIONS = frozenset({
     "pause",
     "next_track",
     "prev_track",
+    "play_track",
 })
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "[::1]", "testclient", "testserver"})
 _MAX_WS_MSG_BYTES = 8192
@@ -182,6 +183,17 @@ def _validate_command_payload(payload: Any) -> dict[str, Any]:
         cleaned["battery_pct"] = None
     if "ext_pwr" in payload and payload["ext_pwr"] is not None:
         cleaned["ext_pwr"] = bool(payload["ext_pwr"])
+    if "track_index" in payload:
+        track = payload["track_index"]
+        if type(track) is not int or not 0 <= track <= 10000:
+            raise HTTPException(status_code=400, detail="Invalid track_index")
+        cleaned["track_index"] = track
+    elif action == "play_track":
+        raise HTTPException(status_code=400, detail="play_track requires track_index")
+    if "autoplay" in payload and payload["autoplay"] is not None:
+        if type(payload["autoplay"]) is not bool:
+            raise HTTPException(status_code=400, detail="Invalid autoplay")
+        cleaned["autoplay"] = payload["autoplay"]
     return cleaned
 
 

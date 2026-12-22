@@ -132,10 +132,10 @@ uint32_t power_policy_health_interval_ms(const power_policy_t *p,
     if (p && p->active_window_ms > 0U) {
         return POWER_POLL_ACTIVE_MS;
     }
-    if (stable == POSTURE_PORTRAIT) {
-        return POWER_POLL_PORTRAIT_IDLE_MS;
+    if (stable == POWER_SHELF_POSTURE) {
+        return POWER_POLL_SHELF_IDLE_MS;
     }
-    return POWER_POLL_LANDSCAPE_STEADY_MS;
+    return POWER_POLL_PLAYING_STEADY_MS;
 }
 
 uint32_t power_policy_loop_wait_ms(const power_policy_t *p,
@@ -150,10 +150,10 @@ uint32_t power_policy_loop_wait_ms(const power_policy_t *p,
     if (p && (p->fast_loop_ms > 0U || p->gyro_hold_ms > 0U)) {
         return POWER_LOOP_ACTIVE_MS;
     }
-    if (stable == POSTURE_PORTRAIT) {
-        return POWER_LOOP_PORTRAIT_IDLE_MS;
+    if (stable == POWER_SHELF_POSTURE) {
+        return POWER_LOOP_SHELF_IDLE_MS;
     }
-    return POWER_LOOP_LANDSCAPE_IDLE_MS;
+    return POWER_LOOP_PLAYING_IDLE_MS;
 }
 
 bool power_policy_should_auto_deep_sleep(const power_policy_t *p,
@@ -173,8 +173,28 @@ bool power_policy_should_auto_deep_sleep(const power_policy_t *p,
     return false;
 #else
     if (!p) return false;
-    if (ext_power || stable != POSTURE_PORTRAIT) return false;
+    if (ext_power || stable != POWER_SHELF_POSTURE) return false;
     if (pending_confirm || touch_tracking || any_key_down) return false;
     return p->idle_ms >= POWER_AUTO_DEEP_SLEEP_MS;
 #endif
+}
+
+uint8_t power_policy_battery_level(uint8_t soc_pct)
+{
+    const unsigned step = 100U / POWER_BATT_LEVELS;
+    unsigned soc = soc_pct > 100U ? 100U : soc_pct;
+    unsigned level = (soc + step - 1U) / step;
+    return (uint8_t)(level < 1U ? 1U : level);
+}
+
+bool power_policy_should_report_battery(int reported_soc,
+                                        bool reported_ext_power,
+                                        uint8_t soc_pct,
+                                        bool ext_power)
+{
+    if (reported_soc < 0 || ext_power != reported_ext_power) return true;
+    int diff = (int)soc_pct - reported_soc;
+    if (diff < 0) diff = -diff;
+    return diff >= POWER_BATT_HYSTERESIS_PCT &&
+           power_policy_battery_level(soc_pct) != power_policy_battery_level((uint8_t)reported_soc);
 }

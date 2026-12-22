@@ -23,12 +23,13 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
 
 通过板载六轴 IMU（`LSM6DS3TR-C`）识别设备姿态，自动在两个专精视图间切换界面与交互逻辑：
 
-| 维度 | 竖屏（`480×800`）· 唱片封套视图 | 横屏（`800×480`）· 桌面播放机视图 |
+| 维度 | 横屏（`800×480`）· Cover Flow 唱片架 | 竖屏（`480×800`）· 正在播放 |
 | --- | --- | --- |
-| **体验隐喻** | 手持实体黑胶 / CD 封套翻阅 | 唱片已放入桌面播放机播放 |
-| **封面排版** | 顶部满宽出血 `480×480` 4 级灰阶封面 | 左侧 `400×400` 4 级灰阶封面 |
-| **展示信息** | 唱片架序号（`NO. 01 / 14`）、发行年月（`YYYY.MM`）、专辑名（1–2 行自适应折行）、歌手、发行时间与收录曲数（`发行于 YYYY年M月 · 收录 N 首`） | `PLAYING` / `PAUSED` 状态徽章、曲目序号（`01 / 10`）、当前歌曲名（1–2 行自适应折行）、歌手、等分曲目进度刻度条 |
-| **底部反白栏** | `横置放入播放` + 电池图标与电量百分比 | `PAPERCRATE` + `USB`（外接供电时显示）+ 电池图标与电量百分比 |
+| **体验隐喻** | 在唱片架前左右翻找唱片 | 手里拿着正在听的那张 CD |
+| **封面排版** | 居中 `300×300` 主封面，左右各最多 2 张透视倾斜的相邻专辑并带地面倒影 | 3D 亚克力 CD 盒 + `276×276` 内页封面 |
+| **展示信息** | 专辑名、歌手 | 歌名、歌手 — 专辑、**接下来播放**（后 2 首）、专辑进度条（`第 6 首` / `共 19 首`） |
+| **操作** | 滑动 / 轻倾切换专辑 | 底部无边框图标按键：上一首 / 播放暂停 / 下一首（参照 Apple HIG 正在播放页）；轻点"接下来播放"中的一行直接跳到该曲 |
+| **界面框架** | 无顶部标题与底部黑框；右上角仅显示电池图标（无百分比） | 无底部黑框；右上角仅显示电池图标（无百分比） |
 
 ### 核心功能
 
@@ -88,14 +89,14 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
 
 | 操作 | 响应动作 |
 | --- | --- |
-| **横放在底座（`phi <= 25°`，稳定 `800 ms`）** | 切换为 `800×480` 横屏播放机视图并自动播放 / 恢复当前专辑（若竖屏中有待确认的预览专辑，横置后立即开播该专辑） |
-| **竖直拿起（`phi >= 65°`，稳定 `800 ms`）** | 暂停播放并切换为 `480×800` 竖屏唱片封套视图 |
+| **横放在底座（`phi <= 25°`，稳定 `800 ms`）** | 暂停播放并切换为 `800×480` Cover Flow 唱片架 |
+| **竖直拿起（`phi >= 65°`，稳定 `800 ms`）** | 切换为 `480×800` 正在播放视图并自动播放 / 恢复当前专辑（若唱片架中有待确认的预览专辑，竖起后立即开播该专辑） |
 | **桌面平放（`\|az\| > 0.88g`）** | 保持当前播放状态，不触发姿态切换或轻倾切碟 |
-| **横屏左右滑动** | 切换当前专辑的**上一首 / 下一首**歌曲（桌面端镜像模式下同步控制 `NeteaseMusic.app`） |
-| **横屏轻倾回正（`22°..52°`）** | 快速预览上一张 / 下一张专辑（`1-bit` 快刷），停留 `2 s` 后自动确认播放并升级为 4 级灰阶（或轻点屏幕立即确认） |
-| **竖屏左右滑动** | 快速预览上一张 / 下一张专辑（`1-bit` 快刷），停留 `2 s` 后自动升级为 4 级灰阶封套（也可轻点确认，或直接横放立即开播） |
+| **横屏左右滑动** | 在唱片架上快速预览上一张 / 下一张专辑（`1-bit` 快刷），停留 `2 s` 后自动升级为 4 级灰阶（也可轻点确认，或直接竖起立即开播） |
+| **横屏轻倾回正（`22°..52°`）** | 与横屏滑动相同，在唱片架上切换专辑 |
+| **竖屏左右滑动** | 切换当前专辑的**上一首 / 下一首**歌曲（桌面端镜像模式下同步控制 `NeteaseMusic.app`） |
 | **`UP` / `DOWN` 短按** | 在横屏或竖屏下切换上一张（`UP`）/ 下一张（`DOWN`）专辑（`1-bit` 快刷预览 → `2 s` 停留或轻点确认） |
-| **轻点屏幕** | 立即确认当前预览中的专辑 |
+| **轻点屏幕** | 立即确认当前预览中的专辑；竖屏下轻点上一首 / 播放暂停 / 下一首，或"接下来播放"中的一行 |
 | **`AI` 短按** | 手动触发一次当前画面的全屏 4 级灰阶精刷 |
 | **`AI` 长按 2 秒** | 显示休眠页并进入深度休眠（按 `AI` 键唤醒） |
 | **开机按住 `UP` / 同时长按 `UP + DOWN` 2 秒** | 重新进入 `PaperCrate-Setup` Wi-Fi 配网门户 |
@@ -107,11 +108,12 @@ PaperCrate 将「浏览挑碟」与「专注听歌」拆分为两种物理摆放
 
 | 操作 | 响应动作 |
 | --- | --- |
-| **横放桌面底座（顺时针 USB-C 朝上 / 逆时针 USB-C 朝下，稳定 `800 ms`）** | 自动正向翻转 `1216×684` 横屏播放机视图并自动开播 / 恢复播放 |
-| **竖直拿起（`KEY1`/`KEY2`/`KEY3` 在底部，稳定 `800 ms`）** | 暂停播放并切换为 `684×1216` 竖屏唱片封套视图 |
-| **横屏 / 竖屏左右滑动** | 横屏：按实际朝向自动适配上一首/下一首；竖屏：快刷切碟（`mono` `MODE_DU` → 停留 `2 s` 或轻点升级 `gray16`） |
-| **`KEY1` / `KEY3` 短按** | 上一张（`KEY1`）/ 下一张（`KEY3`）专辑（`mono` 快刷预览 → `2 s` 或轻点确认） |
-| **`KEY2` 短按** | 手动触发一次 16 阶灰度 `MODE_GC16` 全屏精刷 |
+| **横放桌面底座（顺时针 USB-C 朝上 / 逆时针 USB-C 朝下，稳定 `800 ms`）** | 自动正向翻转 `1216×684`，暂停播放并显示 Cover Flow 专辑架（专辑名 + 歌手，右上角电池图标） |
+| **竖直拿起（`KEY1`/`KEY2`/`KEY3` 在底部，稳定 `800 ms`）** | 切换为 `684×1216` 竖屏唱片盒播放视图并开播 / 恢复播放（有待确认的预览专辑时直接播放该专辑） |
+| **横屏左右滑动、`KEY3` / `KEY1` 短按** | 在专辑架上切换下一张 / 上一张专辑（`mono` `MODE_DU` 快刷预览 → 停留 `2 s` 或轻点以 `gray16` 选中） |
+| **竖屏左右滑动、`KEY3` / `KEY1` 短按** | 下一首 / 上一首 |
+| **竖屏轻点** | 底部的上一首 / 播放暂停 / 下一首，或"接下来播放"中的一行（直接跳到该曲） |
+| **`KEY2` 短按** | 竖屏：播放 / 暂停；横屏唱片架：手动触发一次 16 阶灰度 `MODE_GC16` 全屏精刷 |
 | **`KEY2` 长按 `1.5 s` / 开机按住** | 进入 `PaperCrate-Setup` Wi-Fi 配网门户 |
 | **电源键短按（PMU）** | 显示 `PAPERCRATE SLEEPING` 并进入浅睡（**Mac 音乐继续播放不暂停**）；再按电源键唤醒 |
 
@@ -167,6 +169,12 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_mini_json && /tmp/test_mini_json
 
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+  firmware/tests/test_now_playing_hit.c \
+  firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/now_playing_hit.c \
+  -o /tmp/test_now_playing_hit && /tmp/test_now_playing_hit
+
 # 小纸 Pico 主机 C99 单元测试（纯加速计姿态 FSM、1bpp/180° 旋转、mini_json）
 clang -std=c99 -Wall -Wextra -Werror \
   -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
@@ -185,6 +193,12 @@ clang -std=c99 -Wall -Wextra -Werror \
   firmware-read-pico/tests/test_mini_json.c \
   firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mini_json.c \
   -o /tmp/test_pico_json && /tmp/test_pico_json
+
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
+  firmware-read-pico/tests/test_now_playing_hit.c \
+  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/now_playing_hit.c \
+  -o /tmp/test_pico_np && /tmp/test_pico_np
 ```
 
 ### Mac Bridge 命令行开发模式与测试

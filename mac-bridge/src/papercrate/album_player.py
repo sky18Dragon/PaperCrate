@@ -252,23 +252,23 @@ class AlbumPlayer:
         return self._proc is not None
 
     def next_track(self) -> bool:
-        with self._lock:
-            if not self._tracks:
-                return False
-            self._track_index = (self._track_index + 1) % len(self._tracks)
-            self._paused = False
-            self._ended = False
-            self._generation += 1
-            gen = self._generation
-            self._terminate_proc_locked()
-        threading.Thread(target=self._play_current, args=(gen,), daemon=True).start()
-        return True
+        return self._restart_at(lambda i, n: (i + 1) % n)
 
     def prev_track(self) -> bool:
+        return self._restart_at(lambda i, n: (i - 1) % n)
+
+    def play_track(self, index: int) -> bool:
+        """Jump straight to track `index` (0-based) of the loaded album, e.g. an Up Next tap."""
+        return self._restart_at(lambda _i, n: index if 0 <= index < n else None)
+
+    def _restart_at(self, pick: Callable[[int, int], int | None]) -> bool:
         with self._lock:
             if not self._tracks:
                 return False
-            self._track_index = (self._track_index - 1) % len(self._tracks)
+            target = pick(self._track_index, len(self._tracks))
+            if target is None:
+                return False
+            self._track_index = target
             self._paused = False
             self._ended = False
             self._generation += 1

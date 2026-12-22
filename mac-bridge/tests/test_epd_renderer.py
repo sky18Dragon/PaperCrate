@@ -16,11 +16,13 @@ from papercrate.epd_renderer import (
     PICO_PROFILE,
     PICO_WIRE_H,
     PICO_WIRE_W,
+    NOW_PLAYING_LAYOUT,
     RenderModel,
     _JEWELCASE_LAYOUT,
+    _battery_level_pct,
+    _model_cache_key,
     _PICO_COVER_GAMMA_LUT,
     _build_cover_tile,
-    _draw_cjk_aligned_text,
     _load_font,
     _lumi_gray8_to_gray4_level,
     clear_render_cache,
@@ -97,59 +99,6 @@ def test_render_bsp_payload_both_formats():
     gray4 = render_bsp_payload(model, orient="portrait", fmt="gray4")
     assert len(mono) == MONO_BYTES
     assert len(gray4) == GRAY4_BYTES
-
-
-def test_render_card_crisp_gray4_and_vector_badge():
-    for playing in (False, True):
-        model = RenderModel(
-            shelf_label="私人唱片架",
-            mode_label="",
-            album_name="失忆年代：被遗忘的一把手术刀",
-            track_title="茶馆",
-            artist="梁翘柏",
-            playing=playing,
-            album_index=3,
-            album_count=14,
-            track_index=0,
-            track_count=11,
-            publish_time=1262275200000,
-            battery_pct=86,
-            ext_power=True,
-        )
-        img = render_card_image(model, orient="landscape", fmt="gray4")
-        levels = set(img.getdata())
-        assert levels.issubset({0, 85, 170, 255})
-        assert 0 in levels and 255 in levels
-        # Top-right landscape status badge (x=456..540, y=20..50) has both black and white pixels
-        badge_crop = img.crop((456, 20, 540, 50))
-        badge_vals = set(badge_crop.getdata())
-        assert 0 in badge_vals and 255 in badge_vals
-
-
-def test_render_portrait_record_sleeve_gray4_and_mono():
-    model = RenderModel(
-        album_name="Jay",
-        track_title="可爱女人",
-        artist="周杰伦",
-        playing=True,
-        album_index=0,
-        album_count=14,
-        track_index=0,
-        track_count=10,
-        publish_time=973526400000,
-        battery_pct=86,
-        ext_power=False,
-    )
-    img_g = render_card_image(model, orient="portrait", fmt="gray4")
-    assert img_g.size == (480, 800)
-    assert set(img_g.getdata()).issubset({0, 85, 170, 255})
-    # Bottom TRMNL status bar (y=752..800) must be solid black with white text/battery
-    bar_vals = set(img_g.crop((0, 752, 480, 800)).getdata())
-    assert bar_vals == {0, 255}
-
-    img_m = render_card_image(model, orient="portrait", fmt="mono")
-    assert img_m.size == (480, 800)
-    assert set(img_m.getdata()).issubset({0, 255})
 
 
 def test_pico_orient_to_wire_matches_epdiy_inverted_portrait():
@@ -252,10 +201,8 @@ def _solid_cover_png(gray_value: int) -> bytes:
 @pytest.mark.parametrize(
     ("profile_id", "orient", "fmt", "expected_len"),
     [
-        (DEFAULT_PROFILE, "landscape", "gray4", GRAY4_BYTES),
-        (DEFAULT_PROFILE, "landscape", "mono", MONO_BYTES),
-        (PICO_PROFILE, "landscape", "gray16", PICO_GRAY16_BYTES),
-        (PICO_PROFILE, "landscape", "mono", PICO_MONO_BYTES),
+        (DEFAULT_PROFILE, "portrait", "gray4", GRAY4_BYTES),
+        (DEFAULT_PROFILE, "portrait", "mono", MONO_BYTES),
         (PICO_PROFILE, "portrait", "gray16", PICO_GRAY16_BYTES),
         (PICO_PROFILE, "portrait", "mono", PICO_MONO_BYTES),
     ],
@@ -322,100 +269,6 @@ def test_jewelcase_cover_both_devices_and_black_white_borders(
 
 
 @pytest.mark.parametrize(
-    ("profile_id", "fmt", "bx", "by", "h", "pad_x", "icon_w"),
-    [
-        (DEFAULT_PROFILE, "gray4", 456, 20, 30, 12, 12),
-        (PICO_PROFILE, "gray16", 648, 28, 44, 16, 16),
-    ],
-)
-@pytest.mark.parametrize("lang", ["zh", "en"])
-def test_landscape_status_badge_pause_while_playing_and_play_when_paused(
-    profile_id: str,
-    fmt: str,
-    bx: int,
-    by: int,
-    h: int,
-    pad_x: int,
-    icon_w: int,
-    lang: str,
-):
-    ix = bx + pad_x
-    cy = by + h // 2
-    half_icon = max(6, h // 5)
-    bar_w = max(3, icon_w // 4)
-
-    playing_model = RenderModel(
-        album_name="Jay",
-        track_title="可爱女人",
-        artist="周杰伦",
-        playing=True,
-        track_index=0,
-        track_count=10,
-        language=lang,
-    )
-    img_play = render_card_image(playing_model, orient="landscape", fmt=fmt, profile=profile_id)
-    # Playing state -> solid black badge with white two-bar (||) icon
-    assert img_play.getpixel((ix + 1 + bar_w // 2, cy)) == 255
-    assert img_play.getpixel((ix + icon_w // 2, cy)) == 0
-    assert img_play.getpixel((ix + icon_w - 1 - bar_w // 2, cy)) == 255
-
-    paused_model = RenderModel(
-        album_name="Jay",
-        track_title="可爱女人",
-        artist="周杰伦",
-        playing=False,
-        track_index=0,
-        track_count=10,
-        language=lang,
-    )
-    img_pause = render_card_image(paused_model, orient="landscape", fmt=fmt, profile=profile_id)
-    # Paused state -> outlined white badge with black right-pointing triangle (>)
-    assert img_pause.getpixel((ix + 1, cy)) == 0
-    assert img_pause.getpixel((ix + icon_w - 1, cy)) == 0
-    assert img_pause.getpixel((ix + icon_w - 1, cy - half_icon)) == 255
-
-
-@pytest.mark.parametrize("font_size", [16, 24])
-def test_cjk_aligned_digits_vertical_center_matches_hanzi(font_size: int):
-    font = _load_font(font_size, bold=False)
-
-    def _vertical_bounds(text: str) -> tuple[int, int]:
-        canvas = Image.new("L", (400, 80), 255)
-        draw = ImageDraw.Draw(canvas)
-        _draw_cjk_aligned_text(draw, 16, 20, text, font, fill=0)
-        binary = canvas.point(lambda v: 0 if v < 165 else 255, mode="L")
-        ys = [
-            y
-            for y in range(binary.height)
-            for x in range(binary.width)
-            if binary.getpixel((x, y)) == 0
-        ]
-        assert ys
-        return min(ys), max(ys)
-
-    zh_min, zh_max = _vertical_bounds("发行于年月收录首")
-    num_min, num_max = _vertical_bounds("发行于20091020")
-    # Measure digits alone via _draw_cjk_aligned_text vs pure hanzi via same baseline
-    canvas_num = Image.new("L", (400, 80), 255)
-    draw_num = ImageDraw.Draw(canvas_num)
-    _draw_cjk_aligned_text(draw_num, 16, 20, "字20091020", font, fill=0)
-    bin_num = canvas_num.point(lambda v: 0 if v < 165 else 255, mode="L")
-    # Inspect x>=45 where only the digits "20091020" lie
-    char_w = int(round(draw_num.textlength("字", font=font)))
-    digit_ys = [
-        y
-        for y in range(bin_num.height)
-        for x in range(16 + char_w + 1, bin_num.width)
-        if bin_num.getpixel((x, y)) == 0
-    ]
-    assert digit_ys
-    zh_mid = (zh_min + zh_max) / 2.0
-    digit_mid = (min(digit_ys) + max(digit_ys)) / 2.0
-    assert abs(zh_mid - digit_mid) <= 1.5
-    assert num_min <= zh_max and num_max >= zh_min
-
-
-@pytest.mark.parametrize(
     ("profile_id", "fmt", "allowed"),
     [
         (DEFAULT_PROFILE, "gray4", {0, 85, 170, 255}),
@@ -446,9 +299,12 @@ def test_bilingual_render_and_cache_separation(profile_id: str, fmt: str, allowe
     assert set(img_zh.tobytes()).issubset(allowed)
     assert set(img_en.tobytes()).issubset(allowed)
 
+    # Cache keys always isolate languages; the Sticky landscape shelf carries no language-dependent text.
+    assert _model_cache_key(m_zh, orient, fmt, profile=profile_id) != _model_cache_key(m_en, orient, fmt, profile=profile_id)
     raw_zh = render_bsp_payload(m_zh, orient=orient, fmt=fmt, profile=profile_id)
     raw_en = render_bsp_payload(m_en, orient=orient, fmt=fmt, profile=profile_id)
-    assert raw_zh != raw_en
+    if orient != "landscape":
+        assert raw_zh != raw_en
 
 
 def test_pico_lumi_quantization_and_pack():
@@ -504,9 +360,9 @@ def test_pico_cover_gamma_and_ui_antialiasing():
         battery_pct=88,
         ext_power=False,
     )
-    img_g16 = render_card_image(model, orient="landscape", fmt="gray16", profile=PICO_PROFILE)
-    # Text region on white background (right column) uses intermediate AA gray levels
-    text_crop = img_g16.crop((648, 120, 1184, 420))
+    img_g16 = render_card_image(model, orient="portrait", fmt="gray16", profile=PICO_PROFILE)
+    # Now-playing title block on white background uses intermediate AA gray levels
+    text_crop = img_g16.crop((34, 764, 650, 1080))
     text_levels = set(text_crop.getdata())
     assert 0 in text_levels and 255 in text_levels
     assert len(text_levels - {0, 255}) > 0
@@ -539,7 +395,10 @@ def test_pico_clean_white_margin_and_no_cover_sheen():
     assert set(diag_band.getdata()) == set(lower_right.getdata())
 
     # Margins >= 16px outside the extruded CD case remain strictly pure white {255}
-    bottom_margin = img.crop((0, spec.cy + case_h + spec.ext_b + 16, spec.stage_w, spec.stage_h))
+    # (the now-playing title starts at NOW_PLAYING_LAYOUT.title_y, just below the case)
+    bottom_margin = img.crop(
+        (0, spec.cy + case_h + spec.ext_b + 16, spec.stage_w, NOW_PLAYING_LAYOUT[PICO_PROFILE].title_y)
+    )
     right_margin = img.crop((spec.cx + case_w + spec.ext_r + 16, 0, spec.stage_w, spec.stage_h))
     assert set(bottom_margin.getdata()) == {255}
     assert set(right_margin.getdata()) == {255}
@@ -552,7 +411,7 @@ def test_pico_clean_white_margin_and_no_cover_sheen():
         ("mono", MONO_BYTES, {0, 255}),
     ],
 )
-def test_sticky_portrait_coverflow_gray4_and_mono(fmt: str, expected_len: int, allowed: set[int]):
+def test_sticky_landscape_coverflow_gray4_and_mono(fmt: str, expected_len: int, allowed: set[int]):
     clear_render_cache()
     black_cover = _solid_cover_png(0)
     white_cover = _solid_cover_png(255)
@@ -574,15 +433,20 @@ def test_sticky_portrait_coverflow_gray4_and_mono(fmt: str, expected_len: int, a
         next_covers=(mid_cover, black_cover),
         language="zh",
     )
-    img_full = render_card_image(m_full, orient="portrait", fmt=fmt)
-    assert img_full.size == (480, 800)
+    img_full = render_card_image(m_full, orient="landscape", fmt=fmt)
+    assert img_full.size == (800, 480)
     assert set(img_full.tobytes()).issubset(allowed)
-    assert len(render_bsp_payload(m_full, orient="portrait", fmt=fmt)) == expected_len
+    assert len(render_bsp_payload(m_full, orient="landscape", fmt=fmt)) == expected_len
 
-    # Pure-white outer corner stays clean white
+    # Pure-white outer corner stays clean white; no shelf title / album counter header
     assert img_full.getpixel((1, 1)) == 255
+    assert set(img_full.crop((0, 0, 740, 40)).getdata()) == {255}
+    # Battery glyph without percentage in the top-right corner
+    assert any(px == 0 for px in img_full.crop((740, 12, 780, 34)).tobytes())
+    # No bottom black status bar, release/track summary, or shelf scrubber below the artist line
+    assert set(img_full.crop((0, 462, 800, 480)).getdata()) == {255}
 
-    # Center cover (x=112..367, y=92..347) has crisp 1px black border even for solid white cover
+    # Enlarged center cover (x=250..549, y=40..339) has crisp 1px black border even for solid white cover
     m_white = RenderModel(
         album_name="White Album",
         artist="Tester",
@@ -592,14 +456,14 @@ def test_sticky_portrait_coverflow_gray4_and_mono(fmt: str, expected_len: int, a
         prev_covers=(black_cover, mid_cover),
         next_covers=(black_cover, mid_cover),
     )
-    img_white = render_card_image(m_white, orient="portrait", fmt=fmt)
-    assert img_white.getpixel((112, 180)) == 0
-    assert img_white.getpixel((367, 180)) == 0
-    assert img_white.getpixel((240, 92)) == 0
+    img_white = render_card_image(m_white, orient="landscape", fmt=fmt)
+    assert img_white.getpixel((250, 190)) == 0
+    assert img_white.getpixel((549, 190)) == 0
+    assert img_white.getpixel((400, 40)) == 0
 
-    # Left & right tilted wing regions (x=30..96, y=140..280) contain non-white wing pixels when neighbors present
-    left_wing = img_full.crop((30, 140, 96, 280))
-    right_wing = img_full.crop((384, 140, 450, 280))
+    # Left & right tilted wing regions contain non-white wing pixels when neighbors present
+    left_wing = img_full.crop((40, 140, 240, 260))
+    right_wing = img_full.crop((560, 140, 760, 260))
     assert any(px < 255 for px in left_wing.tobytes())
     assert any(px < 255 for px in right_wing.tobytes())
 
@@ -613,22 +477,18 @@ def test_sticky_portrait_coverflow_gray4_and_mono(fmt: str, expected_len: int, a
         prev_covers=(),
         next_covers=(),
     )
-    img_single = render_card_image(m_single, orient="portrait", fmt=fmt)
-    assert set(img_single.crop((24, 100, 96, 320)).getdata()) == {255}
-    assert set(img_single.crop((384, 100, 456, 320)).getdata()) == {255}
+    img_single = render_card_image(m_single, orient="landscape", fmt=fmt)
+    assert set(img_single.crop((20, 100, 240, 320)).getdata()) == {255}
+    assert set(img_single.crop((560, 100, 780, 320)).getdata()) == {255}
 
-    # Reflection below center dark cover has non-white pixels (y=351..410) and fades completely to white by y=460..498
-    refl_crop = img_full.crop((140, 352, 340, 405))
+    # Reflection below center dark cover has non-white pixels and fades completely to white before the title
+    refl_crop = img_full.crop((300, 344, 500, 360))
     assert any(px < 255 for px in refl_crop.tobytes())
-    fade_end = img_full.crop((120, 460, 360, 498))
+    fade_end = img_full.crop((280, 378, 520, 386))
     assert set(fade_end.getdata()) == {255}
 
-    # Scrubber thumb shifts from left end (album_index=0) to right end (album_index=4)
-    assert img_full.getpixel((116, 700)) == 0
-    assert img_white.getpixel((364, 700)) == 0
 
-
-def test_sticky_portrait_coverflow_cache_key_includes_neighbors():
+def test_sticky_landscape_coverflow_cache_key_includes_neighbors():
     clear_render_cache()
     c_black = _solid_cover_png(0)
     c_mid = _solid_cover_png(128)
@@ -659,16 +519,16 @@ def test_sticky_portrait_coverflow_cache_key_includes_neighbors():
         prev_covers=(),
         next_covers=(),
     )
-    p1 = render_bsp_payload(m1, orient="portrait", fmt="gray4")
-    p2 = render_bsp_payload(m2, orient="portrait", fmt="gray4")
-    p3 = render_bsp_payload(m3, orient="portrait", fmt="gray4")
+    p1 = render_bsp_payload(m1, orient="landscape", fmt="gray4")
+    p2 = render_bsp_payload(m2, orient="landscape", fmt="gray4")
+    p3 = render_bsp_payload(m3, orient="landscape", fmt="gray4")
     assert p1 != p2
     assert p1 != p3
     assert p2 != p3
 
 
 @pytest.mark.parametrize("lang", ["zh", "en"])
-def test_sticky_portrait_coverflow_bilingual(lang: str):
+def test_sticky_landscape_coverflow_bilingual(lang: str):
     c_dark = _solid_cover_png(48)
     model = RenderModel(
         album_name="失忆年代：被遗忘的一把手术刀与漫长的夜" if lang == "zh" else "The Dark Side of the Moon (50th Anniversary)",
@@ -684,9 +544,160 @@ def test_sticky_portrait_coverflow_bilingual(lang: str):
         next_covers=(_solid_cover_png(90), _solid_cover_png(180)),
         language=lang,
     )
-    img = render_card_image(model, orient="portrait", fmt="gray4")
-    assert img.size == (480, 800)
+    img = render_card_image(model, orient="landscape", fmt="gray4")
+    assert img.size == (800, 480)
     assert set(img.tobytes()).issubset({0, 85, 170, 255})
-    # Header area (y=18..46) and centered metadata area (y=510..660) both render dark ink pixels
-    assert any(px == 0 for px in img.crop((24, 18, 456, 46)).tobytes())
-    assert any(px == 0 for px in img.crop((28, 510, 452, 660)).tobytes())
+    # Header band stays empty; centered title/artist area (y=388..460) renders dark ink pixels
+    assert set(img.crop((0, 0, 740, 40)).getdata()) == {255}
+    assert any(px == 0 for px in img.crop((80, 388, 720, 460)).tobytes())
+
+
+@pytest.mark.parametrize("pct,expected", [(0, 20), (20, 20), (21, 40), (60, 60), (61, 80), (81, 100), (100, 100)])
+def test_sticky_battery_level_snaps_to_five_steps(pct, expected):
+    assert _battery_level_pct(pct) == expected
+
+
+def test_sticky_battery_drift_within_level_renders_identical_frame():
+    def frame(pct):
+        m = RenderModel(album_name="A", artist="B", battery_pct=pct, ext_power=True, language="zh")
+        return render_bsp_payload(m, orient="landscape", fmt="mono", profile=DEFAULT_PROFILE)
+
+    assert frame(62) == frame(79)
+    assert frame(79) != frame(81)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "allowed"),
+    [
+        ("gray16", {i * 17 for i in range(16)}),
+        ("mono", {0, 255}),
+    ],
+)
+def test_pico_landscape_coverflow_shelf(fmt: str, allowed: set[int]):
+    clear_render_cache()
+    black_cover = _solid_cover_png(0)
+    white_cover = _solid_cover_png(255)
+    mid_cover = _solid_cover_png(110)
+    m_full = RenderModel(
+        album_name="Jay",
+        artist="周杰伦",
+        album_index=2,
+        album_count=5,
+        battery_pct=88,
+        ext_power=False,
+        cover_bytes=black_cover,
+        prev_covers=(mid_cover, white_cover),
+        next_covers=(mid_cover, black_cover),
+        language="zh",
+    )
+    img = render_card_image(m_full, orient="landscape", fmt=fmt, profile=PICO_PROFILE)
+    assert img.size == (1216, 684)
+    assert set(img.tobytes()).issubset(allowed)
+
+    # No header labels; battery glyph (no percentage) in the top-right corner
+    assert set(img.crop((0, 0, 1120, 50)).getdata()) == {255}
+    assert any(px == 0 for px in img.crop((1130, 18, 1190, 52)).tobytes())
+    # No bottom black status bar
+    assert set(img.crop((0, 664, 1216, 684)).getdata()) == {255}
+    # Hero sleeve (x=394..821, y=57..484) keeps a crisp black frame
+    assert img.getpixel((394, 270)) == 0
+    assert img.getpixel((821, 270)) == 0
+    # Both wing pairs render perspective sleeves
+    assert any(px < 255 for px in img.crop((80, 160, 380, 380)).tobytes())
+    assert any(px < 255 for px in img.crop((836, 160, 1136, 380)).tobytes())
+    # Centered album title / artist below the stage
+    assert any(px == 0 for px in img.crop((150, 550, 1066, 660)).tobytes())
+
+    m_single = RenderModel(album_name="Solo", artist="A", album_count=1, cover_bytes=black_cover)
+    img_single = render_card_image(m_single, orient="landscape", fmt=fmt, profile=PICO_PROFILE)
+    assert set(img_single.crop((30, 100, 370, 450)).getdata()) == {255}
+    assert set(img_single.crop((846, 100, 1186, 450)).getdata()) == {255}
+
+
+@pytest.mark.parametrize("orient", ["landscape", "portrait"])
+def test_pico_battery_drift_within_level_renders_identical_frame(orient: str):
+    def frame(pct):
+        m = RenderModel(album_name="A", artist="B", battery_pct=pct, ext_power=True, language="zh")
+        return render_bsp_payload(m, orient=orient, fmt="mono", profile=PICO_PROFILE)
+
+    assert frame(62) == frame(79)
+    assert frame(79) != frame(81)
+
+
+_NP_CASES = [(DEFAULT_PROFILE, "gray4", {0, 85, 170, 255}), (PICO_PROFILE, "gray16", None)]
+
+
+def _np_model(**kw) -> RenderModel:
+    base = dict(
+        album_name="1989 (Deluxe)", track_title="Shake It Off", artist="Taylor Swift", playing=True,
+        album_index=2, album_count=14, track_index=5, track_count=19, battery_pct=86, ext_power=False,
+        up_next=("I Wish You Would", "Bad Blood", "Wildest Dreams"),
+    )
+    base.update(kw)
+    return RenderModel(**base)
+
+
+@pytest.mark.parametrize(("profile_id", "fmt", "levels"), _NP_CASES)
+def test_now_playing_layout_regions(profile_id: str, fmt: str, levels: set[int] | None):
+    lay = NOW_PLAYING_LAYOUT[profile_id]
+    img = render_card_image(_np_model(), orient="portrait", fmt=fmt, profile=profile_id)
+    assert img.size == (lay.w, lay.h)
+    if levels is not None:
+        assert set(img.getdata()).issubset(levels)
+    # Information block flows top-down and never collides with the bottom-anchored controls.
+    assert lay.list_top + lay.rows * lay.row_h < lay.bar_y < lay.cap_y < lay.ctrl_top
+    assert lay.ctrl_top + lay.ctrl_h < lay.h
+    # Title, Up Next header and first row carry ink; the flexible gap above the progress bar is blank.
+    assert 0 in set(img.crop((lay.s(24), lay.title_y, lay.w // 2, lay.sub_y)).getdata())
+    assert 0 in set(img.crop((lay.s(24), lay.header_y, lay.w // 2, lay.list_top)).getdata())
+    assert 0 in set(img.crop((lay.s(60), lay.list_top, lay.w, lay.list_top + lay.row_h)).getdata())
+    gap = img.crop((0, lay.list_top + lay.rows * lay.row_h + 2, lay.w, lay.bar_y - 2))
+    assert set(gap.getdata()) == {255}
+    # No bottom bar / hint line: the strip under the transport row stays white.
+    assert set(img.crop((0, lay.ctrl_top + lay.ctrl_h + 4, lay.w, lay.h)).getdata()) == {255}
+
+
+@pytest.mark.parametrize(("profile_id", "fmt", "levels"), _NP_CASES)
+def test_now_playing_centre_glyph_tracks_playing_state(profile_id: str, fmt: str, levels: set[int] | None):
+    lay = NOW_PLAYING_LAYOUT[profile_id]
+    tx = lay.s(24)
+    cx = tx + int((lay.w - 2 * tx) * 0.5)
+    cy = lay.ctrl_top + lay.ctrl_h // 2
+    u = lay.s(22)
+    bar_x = cx - int(u * 0.25) - int(u * 0.55) // 2  # middle of the left pause bar
+
+    playing = render_card_image(_np_model(playing=True), orient="portrait", fmt=fmt, profile=profile_id)
+    assert playing.getpixel((cx, cy)) == 255       # gap between the two pause bars
+    assert playing.getpixel((bar_x, cy)) == 0
+
+    paused = render_card_image(_np_model(playing=False), orient="portrait", fmt=fmt, profile=profile_id)
+    assert paused.getpixel((cx, cy)) == 0          # solid play triangle
+
+
+@pytest.mark.parametrize(("profile_id", "fmt", "levels"), _NP_CASES)
+def test_now_playing_hides_up_next_when_empty(profile_id: str, fmt: str, levels: set[int] | None):
+    lay = NOW_PLAYING_LAYOUT[profile_id]
+    img = render_card_image(_np_model(up_next=()), orient="portrait", fmt=fmt, profile=profile_id)
+    assert set(img.crop((0, lay.header_y, lay.w, lay.bar_y - 2)).getdata()) == {255}
+
+
+@pytest.mark.parametrize("profile_id", [DEFAULT_PROFILE, PICO_PROFILE])
+def test_now_playing_mono_is_binary(profile_id: str):
+    lay = NOW_PLAYING_LAYOUT[profile_id]
+    img = render_card_image(_np_model(language="en"), orient="portrait", fmt="mono", profile=profile_id)
+    assert img.size == (lay.w, lay.h)
+    assert set(img.getdata()).issubset({0, 255})
+
+
+def test_now_playing_up_next_changes_cache_key():
+    a = _model_cache_key(_np_model(), "portrait", "gray4")
+    b = _model_cache_key(_np_model(up_next=("Other",)), "portrait", "gray4")
+    assert a != b
+
+
+def test_now_playing_battery_corner_and_white_top_band():
+    img = render_card_image(_np_model(), orient="portrait", fmt="gray4")
+    assert any(px == 0 for px in img.crop((420, 18, 460, 40)).tobytes())
+    assert set(img.crop((0, 0, 400, 20)).getdata()) == {255}
+    pico = render_card_image(_np_model(battery_pct=50), orient="portrait", fmt="gray16", profile=PICO_PROFILE)
+    assert any(px == 0 for px in pico.crop((590, 26, 655, 60)).tobytes())

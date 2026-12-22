@@ -21,6 +21,8 @@ typedef struct {
     char shelf[16];
     int album_index;
     int album_count;
+    int track_index;
+    int track_count;
     int frame_ver;
     int shelf_ver;
 } pico_bridge_state_t;
@@ -43,6 +45,27 @@ esp_err_t pico_bridge_send_cmd(const pico_wifi_cfg_t *cfg,
                                uint8_t battery_pct,
                                bool ext_pwr,
                                pico_bridge_state_t *out);
+
+/* POST /api/cmd select_album with an explicit autoplay flag (true = play now, false = cue). */
+esp_err_t pico_bridge_select_album(const pico_wifi_cfg_t *cfg,
+                                   const char *shelf,
+                                   int album_index,
+                                   const char *posture,
+                                   bool autoplay,
+                                   bool battery_valid,
+                                   uint8_t battery_pct,
+                                   bool ext_pwr,
+                                   pico_bridge_state_t *out);
+
+/* Jump to track `track_index` (0-based) of the playing album (portrait "Up Next" tap). */
+esp_err_t pico_bridge_play_track(const pico_wifi_cfg_t *cfg,
+                                 int album_index,
+                                 int track_index,
+                                 const char *posture,
+                                 bool battery_valid,
+                                 uint8_t battery_pct,
+                                 bool ext_pwr,
+                                 pico_bridge_state_t *out);
 
 /* Fetch 415,872-byte 4bpp frame for `read-pico-v1`. */
 esp_err_t pico_bridge_fetch_current_gray16(const pico_wifi_cfg_t *cfg,
