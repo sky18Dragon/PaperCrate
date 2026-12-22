@@ -1,10 +1,15 @@
-# PaperCrate Wi-Fi Protocol (Draft)
+# PaperCrate Wi-Fi Protocol (v2)
 
-Planned transport between `reTerminal Sticky` and `mac-bridge`:
-- **Discovery**: mDNS (`_papercrate._tcp.local`) with manual IP fallback.
-- **Control & State Channel**: WebSocket JSON events (`now_playing`, `shelf_update`, `cmd_play`, `cmd_pause`, `cmd_play_album`, `cmd_switch_shelf`).
-- **Bitmap Transfer**: HTTP binary endpoints serving pre-rendered:
-  - 1-bit packed framebuffer/cover slice (`1 bpp`, MSB first, `1=white`, `0=black`)
-  - 4-level grayscale (`2 bpp`, MSB first, `0=black .. 3=white`)
+This directory defines the HTTP/WebSocket control protocol and binary e-ink framebuffer contract between `mac-bridge` and PaperCrate ESP32-S3 devices.
 
-Exact schema and binary framing will be finalized after M0 PoC validation.
+- **Full Specification**: [`spec.md`](spec.md)
+
+## Overview
+
+- **Discovery**: mDNS `_papercrate._tcp.local` (port `8787`) and NVS-saved Mac LAN IP from the `PaperCrate-Setup` SoftAP captive portal.
+- **Control & State Channel**:
+  - HTTP polling & commands (`GET /api/health`, `GET /api/capabilities`, `POST /api/cmd`)
+  - WebSocket push channel (`ws://<host>:8787/ws`)
+- **Display Profiles**:
+  - `reterminal-sticky-v1` (default): `480×800` wire layout, `mono` (`48,000 B`, 1 bpp) & `gray4` (`96,000 B`, 2 bpp)
+  - `read-pico-v1`: `1216×684` wire layout, `mono` (`103,968 B`, 1 bpp) & `gray16` (`415,872 B`, 4 bpp)

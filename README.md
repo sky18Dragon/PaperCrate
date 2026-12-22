@@ -1,270 +1,334 @@
 <div align="center">
   <img src="docs/assets/papercrate-icon.png" alt="PaperCrate" width="128" />
   <h1>PaperCrate</h1>
-  <p><strong>English</strong> | <a href="README.zh_CN.md">简体中文</a></p>
+  <p><strong>Turn your NetEase Cloud Music collection into a tactile e-ink record shelf and desktop CD player</strong></p>
+  <p>
+    <strong>English</strong> | <a href="README.zh_CN.md">简体中文</a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/macOS-13.0%2B%20(Apple%20Silicon%20%26%20Intel)-111111?style=flat-square&logo=apple" alt="macOS 13.0+" />
+    <img src="https://img.shields.io/badge/Hardware-reTerminal%20Sticky%20%7C%20Read%20Pico-222222?style=flat-square" alt="Supported Hardware" />
+    <img src="https://img.shields.io/badge/Platform-ESP32--S3%20%7C%20Wi--Fi-333333?style=flat-square" alt="ESP32-S3" />
+    <img src="https://img.shields.io/badge/UI-English%20%2F%20简体中文-444444?style=flat-square" alt="Bilingual UI" />
+  </p>
 </div>
 
-An e-ink desktop music frame and personal record shelf for **Seeed Studio reTerminal Sticky** (`3.97" SSD1677`, 4-level grayscale) and **MindReset Read Pico** (`小纸 Pico`, `4.7" E0470`, 16-level grayscale), synced over Wi-Fi with **NetEase Cloud Music** on macOS.
+**PaperCrate** is a Wi-Fi e-ink desktop music frame and personal record shelf for **Seeed Studio reTerminal Sticky** (`3.97"` 4-level grayscale) and **MindReset Read Pico (`小纸 Pico`)** (`4.7"` 16-level grayscale), powered by a native macOS menu bar companion app synced with **NetEase Cloud Music**.
 
-PaperCrate separates album browsing from active listening across two physical postures: hold the frame vertically like a physical record sleeve to browse your collection and read release details, then set it horizontally onto your desk stand to play and swipe through tracks like a dedicated CD/DVD player.
+PaperCrate separates album browsing from active listening through physical posture:
+
+- **Place Horizontally (Record Shelf View)**: Pauses playback so you can flip through your saved albums as if standing at a record shelf.
+- **Stand Vertically (Now Playing View)**: Automatically plays or resumes the selected album, like holding the CD you are listening to; swipe or tap to change tracks.
 
 ---
 
-## Supported Hardware Profiles
+## Interface Preview
 
-| Device | Screen & Profile | Resolution & Format | SDK / Firmware Workspace | Motion / Controls |
+Rendered directly by PaperCrate's e-ink pipeline at native device resolution and grayscale depth:
+
+<table>
+  <tr>
+    <th align="center" width="38%">reTerminal Sticky · Portrait (480×800 · gray4)<br/>3D CD Jewel Case · Now Playing</th>
+    <th align="center" width="62%">reTerminal Sticky · Landscape (800×480 · gray4)<br/>2.5D Cover Flow Record Shelf</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/assets/preview-sticky-portrait.png" alt="reTerminal Sticky Portrait Now Playing" width="230" />
+    </td>
+    <td align="center">
+      <img src="docs/assets/preview-sticky-landscape.png" alt="reTerminal Sticky Landscape Cover Flow" width="440" />
+    </td>
+  </tr>
+  <tr>
+    <th align="center">Read Pico · Portrait (684×1216 · gray16)<br/>3D CD Jewel Case · Now Playing</th>
+    <th align="center">Read Pico · Landscape (1216×684 · gray16)<br/>2.5D Cover Flow Record Shelf</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/assets/preview-pico-portrait.png" alt="Read Pico Portrait Now Playing" width="230" />
+    </td>
+    <td align="center">
+      <img src="docs/assets/preview-pico-landscape.png" alt="Read Pico Landscape Cover Flow" width="440" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Highlights
+
+- **Intuitive Dual-Posture Interaction**: Stand vertically to play, place horizontally to pause and browse, lay flat on your desk to hold state without accidental triggers. Read Pico also auto-flips 180° in landscape whether USB-C faces up or down.
+- **Tactile Physical-Media Visuals**:
+  - **2.5D Cover Flow Shelf (Landscape)**: On both devices, a center sleeve flanked by recessed perspective wings with floor reflections, above the album name and artist.
+  - **3D CD Jewel Case (Portrait)**: Ribbed tray spine, clasp tabs, and contact shadows, with the track title, album progress bar, an Up Next list (2 tracks on Sticky, 3 on Read Pico), and on-screen playback controls in crisp anti-blur e-ink typography.
+- **Custom E-Ink Refresh & Anti-Ghosting Pipeline**:
+  - **reTerminal Sticky**: Fast `1-bit` differential updates while browsing, periodic ghosting cleanup every 9 fast steps, automatic idle upgrade to 4-level grayscale (`gray4`), and a 16-slot PSRAM LRU cache.
+  - **Read Pico**: Integrated Lumi 14-zone CRC32-verified EPDW waveform package, fast `MODE_DU` browsing with 2-second dwell (or tap) upgrade to `MODE_GC16` / `MODE_GL16` 16-level grayscale, strictly preserving factory VCOM from the CW32L010 PMU.
+- **Native macOS Menu Bar Companion (`PaperCrate.app`)**:
+  - Standalone `.dmg` for Apple Silicon and Intel (**macOS 13.0 Ventura+**) — no Python, Node.js, or Homebrew required.
+  - Built-in NetEase QR sign-in for syncing your saved album collection (ships with 3 public fallback albums before sign-in so it works out of the box), plus **dual-mode playback**: direct full-album streaming via local `ncm-api` + `afplay`, and automatic mirroring of macOS `NeteaseMusic.app` via `media-control`.
+  - Built-in local Web Console (`http://127.0.0.1:8787`) with live Sticky & Read Pico e-ink previews, clickable shelf playback, and device status.
+- **Live Bilingual UI (`English` / `简体中文`)**: Switch language anytime from macOS Preferences or the Web Console — both the Mac companion and e-ink screens update immediately.
+- **Smart Power Management & Offline Cover Retention**:
+  - ESP-IDF DFS + Tickless Idle automatic light-sleep, battery-aware Wi-Fi `MAX_MODEM` + HTTP Keep-Alive + adaptive polling; Sticky powers down its gyroscope at rest and puts the SSD1677 panel into deep sleep after 5 s idle.
+  - After 5 minutes idle on the landscape shelf on battery, both devices enter low-power sleep while **keeping the album cover on screen** (wake by picking up the device or pressing the wake key). When your Mac sleeps or disconnects, both devices preserve the last album cover with an unobtrusive bottom `OFFLINE` bar. Dropped Wi-Fi links reconnect in the background (1 s to 60 s backoff).
+
+---
+
+## Supported Hardware & Requirements
+
+### Hardware Comparison
+
+| Device | Display | Grayscale & Styling | Sensors & Controls | Firmware / SDK |
 | --- | --- | --- | --- | --- |
-| **Seeed Studio reTerminal Sticky** | `3.97"` SSD1677 (`reterminal-sticky-v1`) | `480×800`, `mono` (`48 KB`) / `gray4` (`96 KB`) | [firmware/](firmware/) (`esp-idf/reterminal-sticky`, ESP-IDF `v6.0.2`) | 6-axis `LSM6DS3TR-C` (posture + tilt), `GT911` touch, `UP`/`DOWN`/`AI` buttons, `BQ27220` |
-| **MindReset Read Pico (`小纸 Pico`)** | `4.7"` E0470 (`read-pico-v1`) | `1216×684`, `mono` (`104 KB`) / `gray16` (`416 KB`) | [firmware-read-pico/](firmware-read-pico/) (`esp-idf/read-pico`, ESP-IDF `v6.1`) | 3-axis `SC7A20H` (accel-only posture + 180° landscape auto-flip), `CST836U` touch + bezel `KEY1`/`KEY2`/`KEY3`, `CW32L010` PMU + factory VCOM |
+| **Seeed Studio reTerminal Sticky** | `3.97"` SSD1677<br/>`480×800` | 4-level grayscale (`gray4`)<br/>Landscape Cover Flow + Portrait 3D CD Case | 6-axis IMU (posture + landscape tilt browsing), touch, `UP`/`DOWN`/`AI` buttons, `BQ27220` fuel gauge | [firmware/](firmware/)<br/>ESP-IDF `v6.0.2` |
+| **MindReset Read Pico (`小纸 Pico`)** | `4.7"` E0470<br/>`1216×684` | 16-level grayscale (`gray16`)<br/>Landscape Cover Flow + Portrait 3D CD Case + Lumi 14-zone LUT | 3-axis accel (posture + 180° landscape auto-flip), touch + bezel `KEY1`/`KEY2`/`KEY3`, `CW32L010` PMU | [firmware-read-pico/](firmware-read-pico/)<br/>ESP-IDF `v6.1` |
+
+### Requirements
+
+- **Mac**: **macOS 13.0 Ventura or later** (Apple Silicon or Intel)
+- **Wi-Fi**: Both Mac and e-ink frame on the same LAN with a **2.4 GHz Wi-Fi** network (ESP32-S3 supports 2.4 GHz only)
+- **Music Account**: NetEase Cloud Music account for QR sign-in (optional — 3 public fallback albums work out of the box)
 
 ---
 
-## Product Design & Dual-Posture UI
+## Quick Start (End-User Guide)
 
-Driven by the onboard 6-axis IMU (`LSM6DS3TR-C`), Sticky automatically adapts its layout and behavior between two dedicated views:
+### Step 1: Install & Sign In to `PaperCrate.app`
 
-| Aspect | Landscape (`800×480`) · Cover Flow Record Shelf | Portrait (`480×800`) · Now Playing |
-| --- | --- | --- |
-| **Experience Metaphor** | Flipping through a shelf of records | Holding the CD you are listening to |
-| **Artwork** | Centered `300×300` hero sleeve flanked by up to 2 perspective-tilted neighbours per side with floor reflections | 3D acrylic jewel case with a `276×276` booklet cover |
-| **Displayed Info** | Album title and artist | Track title, artist — album, **Up Next** (next 2 tracks), album position bar (`Track 6` / `of 19`) |
-| **Controls** | Swipe / tilt to browse | Glyph-only prev / play-pause / next row at the bottom edge (Apple HIG Now Playing); tap an Up Next row to jump to it |
-| **Chrome** | No header or bottom bar; battery glyph (no percentage) in the top-right corner | No bottom bar; battery glyph (no percentage) in the top-right corner |
+1. Download the `.dmg` matching your Mac from GitHub [**Releases**](https://github.com/sky18Dragon/PaperCrate/releases):
+   - **Apple Silicon (M1 / M2 / M3 / M4)**: `PaperCrate-macOS-arm64.dmg`
+   - **Intel Mac**: `PaperCrate-macOS-x86_64.dmg`
+2. Open the `.dmg` and drag **`PaperCrate.app`** into **`/Applications`**.
+3. Launch **`PaperCrate.app`** — the PaperCrate icon appears in your macOS menu bar and starts the background bridge automatically.
+   > **First-launch note**: If you use a community/self-built `.dmg` that is ad-hoc signed without Apple notarization, macOS Gatekeeper may block the first launch. Go to **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/PaperCrate.app`.
+4. Click the menu bar icon:
+   - Choose **NetEase QR Sign-In** and scan with the NetEase Cloud Music mobile app to sync your personal record shelf.
+   - Click **Copy Address** to copy your Mac's LAN IP (e.g. `192.168.1.10`, default port `8787`) for device setup.
+   - Click **Open Personal Shelf** (`http://127.0.0.1:8787`) anytime for live e-ink previews.
 
-### Key Features
+### Step 2: Flash Prebuilt Firmware to Your Device
 
-- **Personal Record Shelf (`私人唱片架`)**:
-  - Syncs your saved albums from NetEase Cloud Music (`/album/sublist`) after QR sign-in.
-  - Ships with 3 public fallback albums before sign-in so Sticky displays real album covers out of the box.
-- **E-Ink Rendering & Display Pipeline**:
-  - **Frameless Swiss-Grid Layout**: Full-bleed cover artwork framed by Sticky's physical bezel, with 2-line adaptive wrapping on long album and track titles.
-  - **Dual-Threshold Anti-Blur Pipeline**: Quantizes foreground text on white to pure black (`v < 165`) and inverted badges/footer bars with an independent white-preserving threshold (`v > 105`), keeping `14–16 px` CJK and Latin glyphs crisp on `SSD1677`.
-  - **Hybrid Fast/Fine Refresh & PSRAM Cache**: Browsing updates use `1-bit` Floyd-Steinberg fast frames (`48 KB`) and automatically upgrade to 4-level grayscale (`96 KB`) after settling for `2 s` (or upon touch tap), backed by a 16-slot PSRAM LRU cache on ESP32-S3.
-  - **Native System Screens**: Renders `PAPERCRATE WIFI SETUP`, `CONNECTING WIFI...`, `WAITING FOR MAC BRIDGE`, `INCOMPATIBLE BRIDGE`, and `PAPERCRATE SLEEPING` directly on-device (plus album-preserving `OFFLINE` overlay on Read Pico).
-- **Dual-Mode macOS Playback**:
-  - **Direct Album Playback**: Fetches full album tracklists and audio streams via the local Node `@neteasecloudmusicapienhanced/api` service (`:8788`), caches audio under `.cache/audio/`, and plays tracks sequentially through macOS `/usr/bin/afplay`.
-  - **NetEase Desktop Mirroring**: Automatically detects active playback in macOS `NeteaseMusic.app` via `media-control`, mirroring live metadata and cover art while forwarding play/pause/next/previous actions.
-- **Local Web Console & LAN Discovery**:
-  - FastAPI web console (`http://127.0.0.1:8787`) featuring QR login, shelf refresh, transport controls (`Prev` / `Play` / `Pause` / `Next`), clickable album list, and a live **Landscape / Portrait** 4-level grayscale preview.
-  - The Mac advertises `_papercrate._tcp.local.` via mDNS. Sticky and Read Pico connect to the Mac address saved during Wi-Fi setup.
-- **SoftAP Provisioning & Power Management**:
-  - Captive portal **`PaperCrate-Setup`** (`http://192.168.4.1`) with fast `2.4 GHz` Wi-Fi pre-scan and NVS persistence.
-  - Dropped Wi-Fi links reconnect in the background (`1 s` to `60 s` backoff); with saved credentials, an unused portal restarts after `5 min` to retry them.
-  - Polls the `BQ27220` fuel gauge and USB-C external-power status every `15 s`, dynamically toggles Wi-Fi power-save mode on battery vs USB, and supports deep sleep with `AI` button wake.
+Download the merged firmware binary for your device from [**Releases**](https://github.com/sky18Dragon/PaperCrate/releases) (no ESP-IDF toolchain required):
+
+- **reTerminal Sticky**: `PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`
+- **Read Pico (`小纸 Pico`)**: `PaperCrate-Read-Pico-ESP32S3-merged.bin`
+
+Connect the device via USB-C and flash using either option:
+
+- **Option A (Browser, zero install)**: Open [Espressif Web ESPtool](https://espressif.github.io/esptool-js/) in Chrome/Edge, connect to the USB serial port, set flash address **`0x0`**, select the `*-merged.bin` file, and click Program.
+- **Option B (`esptool` CLI)**:
+  ```bash
+  # 1. Find the USB serial port
+  ls /dev/cu.usbmodem*
+
+  # 2. Flash merged firmware (replace PORT and filename; never run erase-flash)
+  python3 -m esptool --chip esp32s3 -p /dev/cu.usbmodemXXXX -b 460800 \
+    --before default-reset --after hard-reset write-flash 0x0 PaperCrate-*-ESP32S3-merged.bin
+  ```
+
+> **Important**: **Never run `erase-flash`** so factory device data and NVS configuration remain intact.
+
+### Step 3: Connect Wi-Fi & Pair with Your Mac
+
+1. On first boot without saved Wi-Fi, the device automatically displays `PAPERCRATE WIFI SETUP`.
+   - To re-enter setup later:
+     - **reTerminal Sticky**: Hold `UP` at boot, or hold **`UP + DOWN` for 2 s** anytime.
+     - **Read Pico**: Hold bezel **`KEY2`** at boot, or hold **`KEY2` for 1.5 s** anytime.
+2. Join the **`PaperCrate-Setup`** Wi-Fi hotspot from your phone or Mac and open **`http://192.168.4.1`**.
+3. Select or enter your **2.4 GHz Wi-Fi** SSID & password and the **Mac LAN IP** from Step 1 (port `8787`), then save.
+4. Once rebooted, your frame connects automatically and renders your first record — lay it horizontally to browse, stand it up to play!
 
 ---
 
-## System Architecture
+## Controls & Gestures
+
+### reTerminal Sticky (`3.97"`)
+
+| Input | Action |
+| --- | --- |
+| **Place Horizontally** | Pause playback and switch to the landscape 2.5D Cover Flow shelf |
+| **Stand Vertically** | Switch to the portrait now-playing view and play / resume the selected album (an album just previewed on the shelf starts immediately) |
+| **Lay Flat on Desk** | Hold current playback state without triggering posture or tilt actions |
+| **Landscape Swipe Left / Right** | Fast-flip next / previous album in Cover Flow (2 s dwell or tap selects; stand it up to play) |
+| **Landscape Gentle Tilt & Return** | Hands-free next / previous album browse (2 s dwell or tap selects) |
+| **Portrait Swipe Left / Right** | Skip to **next / previous track** (also controls `NeteaseMusic.app` when mirroring) |
+| **Portrait Tap** | Bottom controls: **previous / play-pause / next**; an Up Next row jumps straight to that track |
+| **`UP` / `DOWN` Short Press** | Previous (`UP`) / next (`DOWN`) album in either orientation (2 s dwell or tap selects) |
+| **`AI` Short Press** | Force a full 4-level grayscale refresh to clear any ghosting |
+| **`AI` Hold 2 s** | Enter deep sleep (press `AI` to wake); also auto-sleeps after 5 min idle on the landscape shelf on battery while keeping the cover visible (wake via pickup or `AI`) |
+| **`UP + DOWN` Hold 2 s** | Re-open `PaperCrate-Setup` Wi-Fi provisioning portal |
+
+### MindReset Read Pico (`4.7"`)
+
+| Input | Action |
+| --- | --- |
+| **Place Horizontally** | Auto-orient upright (USB-C top or bottom), pause playback, and show the landscape Cover Flow shelf |
+| **Stand Vertically (`KEY1`–`KEY3` at bottom)** | Switch to the portrait 16-level grayscale now-playing view and play / resume (an album just previewed starts immediately) |
+| **Landscape Swipe, `KEY1` / `KEY3` Short Press** | Fast-browse previous (`KEY1`) / next (`KEY3`) album; swipes adapt to the 180° flip (`MODE_DU` → 2 s dwell or tap selects and upgrades to `gray16`) |
+| **Portrait Swipe, `KEY1` / `KEY3` Short Press** | Previous (`KEY1`) / next (`KEY3`) track |
+| **Portrait Tap** | Bottom controls: **previous / play-pause / next**; an Up Next row jumps straight to that track |
+| **`KEY2` Short Press** | Portrait: play / pause; landscape shelf: manual full 16-level grayscale (`MODE_GC16`) refresh |
+| **`KEY2` Hold 1.5 s** | Re-open `PaperCrate-Setup` Wi-Fi provisioning portal |
+| **Power Key Short Press** | Enter light sleep (**Mac playback continues uninterrupted**); press again to wake. Also auto-sleeps after 5 min idle on the landscape shelf on battery, preserving the cover (wake via pickup or power key) |
+
+---
+
+## FAQ & Troubleshooting
+
+<details>
+<summary><strong>1. The device cannot find my Wi-Fi or fails to connect</strong></summary>
+
+ESP32-S3 only supports **2.4 GHz Wi-Fi** (not 5 GHz-only SSIDs). If your router uses band steering, make sure a 2.4 GHz SSID is available and check the password.
+</details>
+
+<details>
+<summary><strong>2. The screen stays on <code>WAITING FOR MAC BRIDGE</code> or shows <code>OFFLINE</code></strong></summary>
+
+- Confirm `PaperCrate.app` is running in your macOS menu bar (**Running**).
+- Ensure your Mac and e-ink frame are on the **same local network** with router AP/client isolation disabled.
+- If your Mac's LAN IP changed after reconnecting to Wi-Fi, click **Copy Address** in the menu bar and update the IP via the device's Wi-Fi setup portal (assigning a DHCP reservation for your Mac avoids future IP changes).
+- Check macOS **System Settings → Network → Firewall** to ensure incoming local connections on port `8787` are allowed.
+</details>
+
+<details>
+<summary><strong>3. Some NetEase VIP or copyright-restricted songs don't play in direct mode</strong></summary>
+
+Direct album playback streams tracks via the local NetEase API and is subject to your account's VIP/copyright availability. Whenever you play music in the official macOS **NetEase Cloud Music app (`NeteaseMusic.app`)**, PaperCrate automatically switches to **Desktop Mirror mode**, showing live album art & track metadata while forwarding play/pause/skip commands from the e-ink frame.
+</details>
+
+<details>
+<summary><strong>4. How do I switch the UI language between English and Chinese?</strong></summary>
+
+Open **Settings… → General → Language (Mac & E-Ink)** from the menu bar app, or use the language selector in the Web Console (`http://127.0.0.1:8787`). Both the Mac UI and rendered e-ink cards update immediately.
+</details>
+
+<details>
+<summary><strong>5. Migrating from the CLI script (<code>./mac-bridge/run.sh</code>) to <code>PaperCrate.app</code></strong></summary>
+
+`PaperCrate.app` automatically migrates existing credentials on first launch without deleting `.local/cookie.local.json`. See [`docs/macos-migration-guide.md`](docs/macos-migration-guide.md) for details.
+</details>
+
+---
+
+## Developer Guide (Architecture, Build & Verification)
+
+### System Architecture
 
 ```text
 NetEase Cloud Music ──▶ mac-bridge (macOS) ──▶ 2.4 GHz Wi-Fi ─┬─▶ reTerminal Sticky (ESP32-S3, IDF v6.0.2)
-                        ├─ ncm-api (:8788)      HTTP v2 +     │   └─ LSM6DS3TR-C + GT911 + 3.97" gray4
-                        ├─ FastAPI + mDNS (:8787) profile frames└─▶ Read Pico / 小纸 Pico (ESP32-S3, IDF v6.1)
-                        ├─ Pillow mono/gray4/gray16               └─ SC7A20H accel-only + CST836U + 4.7" gray16
+                        ├─ PaperCrate.app (Swift) HTTP v2 +   │   └─ LSM6DS3TR-C + GT911 + 3.97" gray4 (Cover Flow)
+                        ├─ ncm-api (:8788, Node)  WebSocket   └─▶ Read Pico / 小纸 Pico (ESP32-S3, IDF v6.1)
+                        ├─ FastAPI + mDNS (:8787) profile frames  └─ SC7A20H accel-only + CST836U + 4.7" gray16 (Lumi LUT)
+                        ├─ Pillow multi-profile renderer
                         └─ afplay / media-control
 ```
 
----
+> **Device Isolation**: Sticky (`firmware/`, ESP-IDF `v6.0.2`) and Read Pico (`firmware-read-pico/`, ESP-IDF `v6.1`) maintain strictly separate toolchains, lockfiles, and build artifacts. Never mix their ESP-IDF environments.
 
-## Quick Start
-
-### 1. Install & Launch the PaperCrate Mac Companion App
-
-1. Download **`PaperCrate-macOS-arm64.dmg`** (Apple Silicon) or **`PaperCrate-macOS-x86_64.dmg`** (Intel) from Releases (requires **macOS 13.0 Ventura or later**; no Python, Node.js, or Homebrew installation required).
-2. Open the `.dmg` and drag **`PaperCrate.app`** into **`/Applications`**.
-3. Double-click **`PaperCrate.app`** — the PaperCrate icon appears in your macOS menu bar and automatically starts the background bridge (`:8787`) and local NetEase API (`:8788`).
-4. Click the menu bar icon:
-   - Choose **「NetEase QR Sign-In」** to scan and sync your personal record shelf (`私人唱片架`).
-   - Copy the displayed **LAN URL** (e.g. `http://192.168.x.x:8787`) into the device's Wi-Fi setup page.
-   - Use **「Open Personal Shelf / Open Web Console」** (`http://127.0.0.1:8787/`) for live Landscape/Portrait e-ink preview and full shelf browsing.
-
-> **Note on local self-built packages**: Development builds created locally without an Apple Developer ID certificate use ad-hoc signing (`--sign -`) and are not Apple-notarized. See [`docs/macos-release-guide.md`](docs/macos-release-guide.md) for Developer ID signing and notarization instructions.
-
-### 2. Provision reTerminal Sticky
-
-1. Power on Sticky via USB-C (on first boot without saved Wi-Fi credentials, it enters setup automatically; you can also hold `UP` during boot or hold `UP + DOWN` for `2 s` anytime).
-2. Connect your phone or Mac to the **`PaperCrate-Setup`** Wi-Fi AP and open `http://192.168.4.1`.
-3. Select or enter your **2.4 GHz Wi-Fi** SSID & password and the **Mac LAN IP** printed by `run.sh` (port `8787`), then save.
-
-### 3. Controls & Interactions
-
-| Input | Action |
-| --- | --- |
-| **Place Horizontally (`phi <= 25°`, `800 ms`)** | Pause playback and switch to the `800×480` Cover Flow record shelf |
-| **Stand Vertically (`phi >= 65°`, `800 ms`)** | Switch to the `480×800` now-playing view and play/resume the selected album (immediately plays any pending shelf preview) |
-| **Lay Flat (`\|az\| > 0.88g`)** | Hold current playback state without triggering posture switches or tilt browsing |
-| **Landscape Swipe Left / Right** | Browse next / previous album on the shelf (`1-bit` fast preview), settling into 4-level grayscale after `2 s` dwell (or tap to confirm / stand vertically to play immediately) |
-| **Landscape Gentle Tilt & Return (`22°..52°`)** | Browse next / previous album on the shelf, same as swiping |
-| **Portrait Swipe Left / Right** | Skip to **next / previous track** in the current album (or in `NeteaseMusic.app` when mirroring) |
-| **`UP` / `DOWN` Short Press** | Browse previous (`UP`) / next (`DOWN`) album in either orientation (`1-bit` preview → `2 s` dwell or tap to confirm) |
-| **Touch Tap** | Immediately confirm a pending album preview; in portrait, tap prev / play-pause / next or an **Up Next** row |
-| **`AI` Short Press** | Force a full 4-level grayscale refresh of the current screen |
-| **`AI` Hold 2 s** | Show sleep screen and enter deep sleep (press `AI` to wake) |
-| **`UP` Held at Boot / `UP + DOWN` Hold 2 s** | Enter `PaperCrate-Setup` Wi-Fi provisioning portal |
-
-### 4. Provision & Controls — Read Pico (`小纸 Pico`)
-
-1. Power on Read Pico (first boot without saved Wi-Fi enters `PaperCrate-Setup` automatically; anytime later, hold capacitive bezel **`KEY2` for `1.5 s`** or hold **`KEY2` during boot**).
-2. Connect to **`PaperCrate-Setup`**, open `http://192.168.4.1`, and enter your **2.4 GHz Wi-Fi** credentials + Mac LAN IP (`:8787`).
-
-| Input | Action |
-| --- | --- |
-| **Place Horizontally (90° CW USB-C on top or 90° CCW USB-C on bottom, `800 ms`)** | Auto-orient upright (`1216×684`), pause playback, and show the Cover Flow record shelf (album title + artist, battery glyph top-right) |
-| **Stand Vertically (`KEY1`/`KEY2`/`KEY3` at bottom, `800 ms`)** | Switch to the `684×1216` now-playing jewel case view and play/resume (a pending shelf preview is selected and played) |
-| **Landscape Swipe Left / Right, `KEY3` / `KEY1`** | Browse next / previous album on the shelf (`mono` `MODE_DU` preview → `2 s` dwell or tap cues it in `gray16`) |
-| **Portrait Swipe Left / Right, `KEY3` / `KEY1`** | Skip to next / previous track |
-| **Portrait Tap** | Prev / play-pause / next row at the bottom edge, or an **Up Next** row to jump to that track |
-| **`KEY2` Short Press** | Portrait: play / pause; landscape shelf: manual full `gray16` (`MODE_GC16`) refresh |
-| **`KEY2` Hold `1.5 s` / Held at Boot** | Enter `PaperCrate-Setup` Wi-Fi provisioning portal |
-| **PMU Power Key Short Press** | Show `PAPERCRATE SLEEPING` and enter light sleep (**Mac playback continues uninterrupted**); press power key again to wake |
-
----
-
-## Development, Build & Verification
-
-### Firmware (`esp-idf/reterminal-sticky`, ESP-IDF `v6.0.2`)
+### 1. Mac Bridge Source Dev & App Packaging
 
 ```bash
-source ~/.espressif/v6.0.2/esp-idf/export.sh
-cd firmware
-codecraft lock-project .
-codecraft build-project .
-
-# Inspect connected USB serial ports and flash (do not use erase-flash)
-ls /dev/cu.usbmodem*
-PORT=/dev/cu.usbmodemXXXX
-cd devices/reterminal-sticky/targets/examples/epd_hello
-idf.py -B ../../../../../.codecraft/builds/reterminal-sticky/epd_hello -p "$PORT" flash
-```
-
-### Firmware — Read Pico (`esp-idf/read-pico`, ESP-IDF `v6.1`)
-
-Keep Read Pico's ESP-IDF `v6.1` environment isolated from Sticky's `v6.0.2`:
-
-```bash
-source ~/.espressif/v6.1/esp-idf/export.sh
-cd firmware-read-pico
-codecraft lock-project . --toolchain
-codecraft build-project .
-
-# Inspect connected USB serial ports and flash using built flash_args (do not use erase-flash)
-ls /dev/cu.usbmodem*
-PORT=/dev/cu.usbmodemXXXX
-(cd .codecraft/builds/read-pico/epd_hello && \
-  python -m esptool --chip esp32s3 -p "$PORT" -b 460800 --before default-reset --after hard-reset write-flash @flash_args)
-```
-
-### Host C99 & Mac Bridge Tests
-
-```bash
-# Sticky Host C99 unit tests
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
-  firmware/tests/test_posture_fsm.c \
-  firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/posture_fsm.c \
-  -lm -o /tmp/test_posture_fsm && /tmp/test_posture_fsm
-
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
-  firmware/tests/test_mini_json.c \
-  firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
-  -o /tmp/test_mini_json && /tmp/test_mini_json
-
-core=firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core
-clang -std=c99 -Wall -Wextra -Werror -I"$core" firmware/tests/test_wifi_recovery.c \
-  -o /tmp/test_wifi_recovery && /tmp/test_wifi_recovery
-
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware/tests/stubs -Ifirmware/devices/reterminal-sticky/targets/bsp/include \
-  -I"$core/.." -I"$core/../ui" -I"$core" \
-  firmware/tests/test_epd_canvas_sleep.c "$core/../ui/epd_canvas.c" "$core/epd_refresh_policy.c" \
-  -o /tmp/test_epd_canvas_sleep && /tmp/test_epd_canvas_sleep
-
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
-  firmware/tests/test_now_playing_hit.c \
-  firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/now_playing_hit.c \
-  -o /tmp/test_now_playing_hit && /tmp/test_now_playing_hit
-
-# Read Pico Host C99 unit tests (accel-only posture FSM, mono/gray16 180° helpers, mini_json)
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
-  firmware-read-pico/tests/test_posture_fsm_accel.c \
-  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/posture_fsm.c \
-  -lm -o /tmp/test_pico_posture && /tmp/test_pico_posture
-
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
-  firmware-read-pico/tests/test_mono_expand.c \
-  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mono_expand.c \
-  -o /tmp/test_pico_mono && /tmp/test_pico_mono
-
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
-  firmware-read-pico/tests/test_mini_json.c \
-  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/mini_json.c \
-  -o /tmp/test_pico_json && /tmp/test_pico_json
-
-clang -std=c99 -Wall -Wextra -Werror \
-  -Ifirmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core \
-  firmware-read-pico/tests/test_now_playing_hit.c \
-  firmware-read-pico/devices/read-pico/targets/examples/epd_hello/main/core/now_playing_hit.c \
-  -o /tmp/test_pico_np && /tmp/test_pico_np
-```
-
-### Mac Bridge CLI Mode & Tests
-
-For local source development without building `PaperCrate.app` (requires Python 3.10+ and Node.js):
-
-```bash
-cd PaperCrate/mac-bridge
+# CLI development mode (requires Python 3.10+ and Node.js)
+cd mac-bridge
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 (cd ncm-api && npm install)
 # Optional: brew install media-control
 cd ..
 ./mac-bridge/run.sh
-```
 
-Run tests and package verification:
-
-```bash
-# Mac Bridge syntax, Node.js, Python & Swift tests
-node --check mac-bridge/ncm-api/server.mjs
-node --test mac-bridge/tests/test_ncm_api.mjs
-bash -n mac-bridge/run.sh
-cd mac-bridge && PYTHONPATH=src .venv/bin/pytest -v tests/
-cd mac-bridge/macos-app && swift run PaperCrateCoreTestRunner
-
-# Build PaperCrate.app & DMG locally
+# Build PaperCrate.app & DMG locally (see docs/macos-build-guide.md)
 bash mac-bridge/packaging/build_app.sh --arch arm64
 bash mac-bridge/scripts/verify_bundle.sh mac-bridge/packaging/dist/arm64/PaperCrate.app arm64
 bash mac-bridge/packaging/build_dmg.sh --arch arm64
 ```
 
+### 2. Build Firmware from Source
+
+```bash
+# reTerminal Sticky (ESP-IDF v6.0.2)
+source ~/.espressif/v6.0.2/esp-idf/export.sh
+cd firmware
+codecraft lock-project .
+codecraft build-project .
+
+# Read Pico / 小纸 Pico (ESP-IDF v6.1 — isolated environment)
+source ~/.espressif/v6.1/esp-idf/export.sh
+cd firmware-read-pico
+codecraft lock-project . --toolchain
+codecraft build-project .
+```
+
+### 3. Automated Test Suites
+
+```bash
+# Mac Bridge (Node / Python / Shell / Swift)
+node --check mac-bridge/ncm-api/server.mjs
+node --test mac-bridge/tests/test_ncm_api.mjs
+bash -n mac-bridge/run.sh
+(cd mac-bridge && PYTHONPATH=src .venv/bin/pytest -v tests/)
+(cd mac-bridge/macos-app && swift run PaperCrateCoreTestRunner)
+
+# Sticky Host C99 unit tests (posture FSM, JSON, power policy, fast-diff refresh policy, Wi-Fi recovery, tap zones, sleep screen)
+STICKY_CORE=firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core
+clang -std=c99 -Wall -Wextra -Werror -I"$STICKY_CORE" firmware/tests/test_posture_fsm.c "$STICKY_CORE/posture_fsm.c" -lm -o /tmp/test_posture_fsm && /tmp/test_posture_fsm
+clang -std=c99 -Wall -Wextra -Werror -I"$STICKY_CORE" firmware/tests/test_mini_json.c "$STICKY_CORE/mini_json.c" -o /tmp/test_mini_json && /tmp/test_mini_json
+clang -std=c99 -Wall -Wextra -Werror -I"$STICKY_CORE" firmware/tests/test_power_policy.c "$STICKY_CORE/power_policy.c" -lm -o /tmp/test_sticky_power && /tmp/test_sticky_power
+clang -std=c99 -Wall -Wextra -Werror -I"$STICKY_CORE" firmware/tests/test_epd_refresh_policy.c "$STICKY_CORE/epd_refresh_policy.c" -o /tmp/test_sticky_refresh && /tmp/test_sticky_refresh
+clang -std=c99 -Wall -Wextra -Werror -I"$STICKY_CORE" firmware/tests/test_wifi_recovery.c -o /tmp/test_wifi_recovery && /tmp/test_wifi_recovery
+clang -std=c99 -Wall -Wextra -Werror -I"$STICKY_CORE" firmware/tests/test_now_playing_hit.c "$STICKY_CORE/now_playing_hit.c" -o /tmp/test_now_playing_hit && /tmp/test_now_playing_hit
+clang -std=c99 -Wall -Wextra -Werror \
+  -Ifirmware/tests/stubs -Ifirmware/devices/reterminal-sticky/targets/bsp/include \
+  -I"$STICKY_CORE/.." -I"$STICKY_CORE/../ui" -I"$STICKY_CORE" \
+  firmware/tests/test_epd_canvas_sleep.c "$STICKY_CORE/../ui/epd_canvas.c" "$STICKY_CORE/epd_refresh_policy.c" \
+  -o /tmp/test_epd_canvas_sleep && /tmp/test_epd_canvas_sleep
+
+# Read Pico Host C99 unit tests (accel-only posture FSM, mono/180° helpers, JSON, power policy, Wi-Fi recovery, tap zones, Lumi EPDW LUT)
+PICO_TARGET=firmware-read-pico/devices/read-pico/targets
+PICO_EX="$PICO_TARGET/examples/epd_hello"
+PICO_CORE="$PICO_EX/main/core"
+clang -std=c99 -Wall -Wextra -Werror -I"$PICO_CORE" firmware-read-pico/tests/test_posture_fsm_accel.c "$PICO_CORE/posture_fsm.c" -lm -o /tmp/test_pico_posture && /tmp/test_pico_posture
+clang -std=c99 -Wall -Wextra -Werror -I"$PICO_CORE" firmware-read-pico/tests/test_mono_expand.c "$PICO_CORE/mono_expand.c" -o /tmp/test_pico_mono && /tmp/test_pico_mono
+clang -std=c99 -Wall -Wextra -Werror -I"$PICO_CORE" firmware-read-pico/tests/test_mini_json.c "$PICO_CORE/mini_json.c" -o /tmp/test_pico_json && /tmp/test_pico_json
+clang -std=c99 -Wall -Wextra -Werror -I"$PICO_CORE" firmware-read-pico/tests/test_pico_power_policy.c "$PICO_CORE/pico_power_policy.c" "$PICO_CORE/posture_fsm.c" -lm -o /tmp/test_pico_power && /tmp/test_pico_power
+clang -std=c99 -Wall -Wextra -Werror -I"$PICO_CORE" firmware-read-pico/tests/test_wifi_recovery.c -o /tmp/test_pico_wifi_recovery && /tmp/test_pico_wifi_recovery
+clang -std=c99 -Wall -Wextra -Werror -I"$PICO_CORE" firmware-read-pico/tests/test_now_playing_hit.c "$PICO_CORE/now_playing_hit.c" -o /tmp/test_pico_np && /tmp/test_pico_np
+clang -std=c99 -Wall -Wextra -Werror \
+  -I"$PICO_TARGET/bsp/include" -I"$PICO_EX/components/e0470_epaper_waveform/include" \
+  -I"$PICO_EX/components/e0470_epaper_waveform/waveforms" \
+  -I"$PICO_EX/components/epdiy/include" -I"$PICO_EX/components/epdiy/src" \
+  firmware-read-pico/tests/test_e0470_waveform.c "$PICO_TARGET/bsp/src/bsp_epd_policy.c" \
+  "$PICO_EX/components/e0470_epaper_waveform/e0470_epaper_waveform.c" \
+  "$PICO_EX/components/e0470_epaper_waveform/e0470_epdw_pkg.c" \
+  -o /tmp/test_e0470_waveform && /tmp/test_e0470_waveform
+```
+
 ---
 
-## Repository Structure & Documentation
+## Repository Structure & Technical Docs
 
 ```text
 PaperCrate/
-├── firmware/           # Sticky ESP-IDF v6.0.2 project (drivers, 6-axis posture FSM, Wi-Fi/HTTP, EPD UI)
-├── firmware-read-pico/ # Read Pico ESP-IDF v6.1 project (BSP/VCOM lifecycle, SC7A20H accel-only FSM, CST836U/PMU, gray16 UI)
-├── mac-bridge/         # FastAPI companion bridge, multi-profile Pillow renderer, ncm-api Node wrapper, macOS App
-├── protocol/           # Protocol v2 HTTP/WS + Sticky/Read Pico frame specification (spec.md)
-└── docs/               # Requirements, acceptance reports, macOS guides, and project assets
+├── firmware/           # reTerminal Sticky firmware (ESP-IDF v6.0.2, fast-refresh anti-ghosting policy, 6-axis FSM, power policy)
+├── firmware-read-pico/ # Read Pico firmware (ESP-IDF v6.1, factory VCOM guard, SC7A20H accel-only FSM, Lumi LUT & gray16)
+├── mac-bridge/         # macOS companion (Swift menu bar app, FastAPI bridge, multi-profile Pillow renderer, ncm-api)
+├── protocol/           # PaperCrate Wi-Fi Protocol v2 specification (spec.md)
+└── docs/               # Requirements, power optimization plan, macOS build/release guides, acceptance reports, assets
 ```
 
-- Protocol contract: [`protocol/spec.md`](protocol/spec.md)
-- Requirements specification: [`docs/requirements.md`](docs/requirements.md) & [`docs/read-pico-requirements.md`](docs/read-pico-requirements.md)
-- Read Pico Acceptance Report: [`docs/read-pico-acceptance-report.md`](docs/read-pico-acceptance-report.md)
-- macOS App Product Design: [`docs/macos-app-product-design.md`](docs/macos-app-product-design.md)
-- macOS App Architecture: [`docs/macos-app-architecture.md`](docs/macos-app-architecture.md)
-- macOS Compatibility Matrix: [`docs/macos-compatibility-matrix.md`](docs/macos-compatibility-matrix.md)
-- macOS Build Guide: [`docs/macos-build-guide.md`](docs/macos-build-guide.md)
-- macOS Release & Notarization Guide: [`docs/macos-release-guide.md`](docs/macos-release-guide.md)
-- macOS Test & Performance Report: [`docs/macos-test-report.md`](docs/macos-test-report.md)
-- macOS Migration Guide: [`docs/macos-migration-guide.md`](docs/macos-migration-guide.md)
-- M0 NetEase & Mac PoC: [`docs/m0-poc-report.md`](docs/m0-poc-report.md)
-- M0 Hardware Calibration: [`docs/m0-hw-poc-report.md`](docs/m0-hw-poc-report.md)
-- M4 Acceptance Report: [`docs/m4-acceptance-report.md`](docs/m4-acceptance-report.md)
+<details>
+<summary><strong>Full Technical Documentation Index</strong></summary>
+
+- **Protocol & Requirements**: [`protocol/spec.md`](protocol/spec.md) · [`docs/requirements.md`](docs/requirements.md) · [`docs/read-pico-requirements.md`](docs/read-pico-requirements.md)
+- **Power & Hardware Acceptance**: [`docs/power-optimization-plan.md`](docs/power-optimization-plan.md) · [`docs/read-pico-acceptance-report.md`](docs/read-pico-acceptance-report.md) · [`docs/m4-acceptance-report.md`](docs/m4-acceptance-report.md) · [`docs/m0-hw-poc-report.md`](docs/m0-hw-poc-report.md) · [`docs/m0-poc-report.md`](docs/m0-poc-report.md)
+- **macOS Companion Docs**: [`docs/macos-app-product-design.md`](docs/macos-app-product-design.md) · [`docs/macos-app-architecture.md`](docs/macos-app-architecture.md) · [`docs/macos-compatibility-matrix.md`](docs/macos-compatibility-matrix.md) · [`docs/macos-build-guide.md`](docs/macos-build-guide.md) · [`docs/macos-release-guide.md`](docs/macos-release-guide.md) · [`docs/macos-test-report.md`](docs/macos-test-report.md) · [`docs/macos-migration-guide.md`](docs/macos-migration-guide.md)
+
+</details>
+
+---
+
+## Credits & Disclaimer
+
+- Built with open-source components including ESP-IDF, epdiy, FastAPI, Pillow, python-zeroconf, `@neteasecloudmusicapienhanced/api`, `media-control`, and community hardware drivers (full third-party notices in [`mac-bridge/packaging/THIRD_PARTY_LICENSES.txt`](mac-bridge/packaging/THIRD_PARTY_LICENSES.txt)).
+- **Disclaimer**: PaperCrate is an independent open-source community project and is not affiliated with or endorsed by NetEase Cloud Music, Seeed Studio, or MindReset. Intended for personal music enjoyment and educational use.
