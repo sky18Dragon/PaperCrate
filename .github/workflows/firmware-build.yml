@@ -11,13 +11,24 @@ jobs:
   firmware-build:
     name: Firmware Build (ESP32-S3)
     runs-on: ubuntu-latest
-    container:
-      image: espressif/idf:v6.0.2
+    # The IDF v6.0.2 image fills the runner disk when pulled through `container:`, so free space first and
+    # run the steps in a container started by hand.
     defaults:
       run:
-        shell: bash
+        shell: docker exec idf bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free Disk Space & Start ESP-IDF Container
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+          docker run -d --name idf \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            espressif/idf:v6.0.2 tail -f /dev/null
+          df -h /
 
       - name: Run Firmware Host C99 Tests
         run: |
@@ -89,6 +100,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PaperCrate-Firmware-ESP32S3
+          retention-days: 3
           path: |
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/build/PaperCrate-reTerminal-Sticky-ESP32S3.sha256
@@ -186,6 +198,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PaperCrate-Read-Pico-Firmware-ESP32S3
+          retention-days: 3
           path: |
             firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/PaperCrate-Read-Pico-ESP32S3-merged.bin
             firmware-read-pico/devices/read-pico/targets/examples/epd_hello/build/PaperCrate-Read-Pico-ESP32S3.sha256
