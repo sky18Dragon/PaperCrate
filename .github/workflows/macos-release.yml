@@ -154,3 +154,51 @@ jobs:
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3-split.zip
             firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3.sha256
+
+  release-firmware-read-pico:
+    name: Build & Release Firmware (Read Pico / ESP32-S3, IDF v6.1)
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Read Pico ESP32-S3 Firmware & Package Assets
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware-read-pico/devices/read-pico/targets/examples/epd_hello
+          idf.py set-target esp32s3
+          idf.py build
+          mkdir -p dist
+          MERGED_BIN="dist/PaperCrate-Read-Pico-ESP32S3-merged.bin"
+          if ! idf.py merge-bin -o "${MERGED_BIN}"; then
+            (
+              cd build
+              python3 -m esptool --chip esp32s3 merge_bin -o "../${MERGED_BIN}" @flash_args
+            )
+          fi
+          (
+            cd build
+            zip -j "../dist/PaperCrate-Read-Pico-ESP32S3-split.zip" \
+              epd_hello.bin \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              flash_args
+          )
+          (
+            cd dist
+            sha256sum PaperCrate-Read-Pico-ESP32S3-merged.bin PaperCrate-Read-Pico-ESP32S3-split.zip > PaperCrate-Read-Pico-ESP32S3.sha256
+          )
+
+      - name: Upload Draft Read Pico Firmware Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/dist/PaperCrate-Read-Pico-ESP32S3-merged.bin
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/dist/PaperCrate-Read-Pico-ESP32S3-split.zip
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/dist/PaperCrate-Read-Pico-ESP32S3.sha256

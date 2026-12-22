@@ -39,6 +39,10 @@ jobs:
             -lm -o /tmp/test_sticky_power && /tmp/test_sticky_power
 
           gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
+            firmware/tests/test_epd_refresh_policy.c "$core/epd_refresh_policy.c" \
+            -o /tmp/test_sticky_refresh && /tmp/test_sticky_refresh
+
+          gcc -std=c99 -Wall -Wextra -Werror -I"$core" \
             firmware/tests/test_wifi_recovery.c \
             -o /tmp/test_sticky_wifi_recovery && /tmp/test_sticky_wifi_recovery
 
