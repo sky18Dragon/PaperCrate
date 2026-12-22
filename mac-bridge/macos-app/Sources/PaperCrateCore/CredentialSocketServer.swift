@@ -103,7 +103,8 @@ public final class CredentialSocketServer {
         defer { Darwin.close(fd) }
         // The client may time out and hang up while a Keychain prompt is open; fail the write instead of raising SIGPIPE.
         var noSigPipe: Int32 = 1
-        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        // setsockopt itself fails with EINVAL if the client is already gone; the request still runs, but nobody reads a reply.
+        let canReply = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while data.count < 65536 {
@@ -114,6 +115,7 @@ public final class CredentialSocketServer {
         }
 
         let response = processPayload(data)
+        guard canReply else { return }
         if let jsonData = try? JSONSerialization.data(withJSONObject: response),
            var out = String(data: jsonData, encoding: .utf8) {
             out.append("\n")
