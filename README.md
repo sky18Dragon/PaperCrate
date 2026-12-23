@@ -22,6 +22,20 @@ PaperCrate separates album browsing from active listening through physical postu
 
 ---
 
+## Download
+
+| For | File |
+| --- | --- |
+| **Mac app** (Apple Silicon, macOS 13.0+) | [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg) |
+| **reTerminal Sticky firmware** | [`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin) |
+| **Read Pico (`小纸 Pico`) firmware** | [`PaperCrate-Read-Pico-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-Read-Pico-ESP32S3-merged.bin) |
+
+These links always point to the latest version. Checksums are in [`SHA256SUMS.txt`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/SHA256SUMS.txt); older versions are on the [Releases](https://github.com/sky18Dragon/PaperCrate/releases) page. See [Quick Start](#quick-start-end-user-guide) for installation and flashing.
+
+> The desktop-mirroring component in the prebuilt app requires macOS 27 or later; direct album playback works on earlier versions. There is no prebuilt app for Intel Macs yet, so please [build from source](#1-mac-bridge-source-dev--app-packaging).
+
+---
+
 ## Interface Preview
 
 Rendered directly by PaperCrate's e-ink pipeline at native device resolution and grayscale depth:
@@ -65,7 +79,7 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
   - **reTerminal Sticky**: Fast `1-bit` differential updates while browsing, periodic ghosting cleanup every 9 fast steps, automatic idle upgrade to 4-level grayscale (`gray4`), and a 16-slot PSRAM LRU cache.
   - **Read Pico**: Integrated Lumi 14-zone CRC32-verified EPDW waveform package, fast `MODE_DU` browsing with 2-second dwell (or tap) upgrade to `MODE_GC16` / `MODE_GL16` 16-level grayscale, strictly preserving factory VCOM from the CW32L010 PMU.
 - **Native macOS Menu Bar Companion (`PaperCrate.app`)**:
-  - Standalone `.dmg` for Apple Silicon and Intel (**macOS 13.0 Ventura+**) — no Python, Node.js, or Homebrew required.
+  - Standalone `.dmg` for Apple Silicon (**macOS 13.0 Ventura+**) — no Python, Node.js, or Homebrew required.
   - Built-in NetEase QR sign-in for syncing your saved album collection (ships with 3 public fallback albums before sign-in so it works out of the box), plus **dual-mode playback**: direct full-album streaming via local `ncm-api` + `afplay`, and automatic mirroring of macOS `NeteaseMusic.app` via `media-control`.
   - Built-in local Web Console (`http://127.0.0.1:8787`) with live Sticky & Read Pico e-ink previews, clickable shelf playback, and device status.
 - **Live Bilingual UI (`English` / `简体中文`)**: Switch language anytime from macOS Preferences or the Web Console — both the Mac companion and e-ink screens update immediately.
@@ -96,9 +110,7 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
 
 ### Step 1: Install & Sign In to `PaperCrate.app`
 
-1. Download the `.dmg` matching your Mac from GitHub [**Releases**](https://github.com/sky18Dragon/PaperCrate/releases):
-   - **Apple Silicon (M1 / M2 / M3 / M4)**: `PaperCrate-macOS-arm64.dmg`
-   - **Intel Mac**: `PaperCrate-macOS-x86_64.dmg`
+1. Download the app (Apple Silicon Macs): [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg)
 2. Open the `.dmg` and drag **`PaperCrate.app`** into **`/Applications`**.
 3. Launch **`PaperCrate.app`** — the PaperCrate icon appears in your macOS menu bar and starts the background bridge automatically.
    > **First-launch note**: If you use a community/self-built `.dmg` that is ad-hoc signed without Apple notarization, macOS Gatekeeper may block the first launch. Go to **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/PaperCrate.app`.
@@ -109,10 +121,10 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
 
 ### Step 2: Flash Prebuilt Firmware to Your Device
 
-Download the merged firmware binary for your device from [**Releases**](https://github.com/sky18Dragon/PaperCrate/releases) (no ESP-IDF toolchain required):
+Download the merged firmware binary for your device (no ESP-IDF toolchain required):
 
-- **reTerminal Sticky**: `PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`
-- **Read Pico (`小纸 Pico`)**: `PaperCrate-Read-Pico-ESP32S3-merged.bin`
+- **reTerminal Sticky**: [`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin)
+- **Read Pico (`小纸 Pico`)**: [`PaperCrate-Read-Pico-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-Read-Pico-ESP32S3-merged.bin)
 
 Connect the device via USB-C and flash using either option:
 

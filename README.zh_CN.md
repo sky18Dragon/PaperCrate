@@ -22,6 +22,20 @@ PaperCrate 用物理摆放姿态自然区分「挑碟」与「听歌」：
 
 ---
 
+## 下载
+
+| 用途 | 下载 |
+| --- | --- |
+| **Mac 应用**（Apple 芯片，macOS 13.0+） | [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg) |
+| **reTerminal Sticky 固件** | [`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin) |
+| **小纸 Pico / Read Pico 固件** | [`PaperCrate-Read-Pico-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-Read-Pico-ESP32S3-merged.bin) |
+
+链接始终指向最新版本；校验值见 [`SHA256SUMS.txt`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/SHA256SUMS.txt)，历史版本见 [Releases](https://github.com/sky18Dragon/PaperCrate/releases)。安装与烧录步骤见[快速上手](#快速上手普通用户指南)。
+
+> 预编译安装包中的网易云音乐桌面端同步组件需要 macOS 27 或更高版本；更低版本的系统仍可直接播放专辑。Intel Mac 暂无预编译安装包，请[从源码构建](#1-mac-bridge-源码运行与打包)。
+
+---
+
 ## 界面预览
 
 以下预览图由 PaperCrate 渲染引擎按设备真实分辨率与灰阶直接输出：
@@ -65,7 +79,7 @@ PaperCrate 用物理摆放姿态自然区分「挑碟」与「听歌」：
   - **reTerminal Sticky**：切碟时先以 `1-bit` 差分快刷快速响应，自动定期清屏防残影（每 9 步触发一次清理），静止后自动升级为 4 阶灰度精刷；内置 16 槽 PSRAM 缓存。
   - **小纸 Pico**：内置 Lumi 14 温区 EPDW 波形包与 `16 阶灰度` 渲染管线，浏览时以 `MODE_DU` 快刷、停顿 2 秒或轻点升级 `MODE_GC16` / `MODE_GL16` 细腻灰阶，同时严格读取出厂 VCOM。
 - **开箱即用的 macOS 菜单栏伴侣（`PaperCrate.app`）**：
-  - 独立 `.dmg` 安装包（支持 Apple Silicon 与 Intel，无需安装 Python / Node.js / Homebrew），常驻顶部菜单栏。
+  - 独立 `.dmg` 安装包（Apple Silicon，无需安装 Python / Node.js / Homebrew），常驻顶部菜单栏。
   - 支持手机网易云音乐**扫码登录**同步私人收藏专辑（未登录时自带 3 张公开示例专辑，通电即可体验）；内置**双模播放**——既可直接拉流播完整专辑，也能自动镜像同步 Mac 版 `网易云音乐` 正在播放的歌曲并转发切歌控制。
   - 内置本地 Web 控制台（`http://127.0.0.1:8787`），支持实时预览 Sticky / 小纸 Pico 画面、点击播专辑、查看连接状态。
 - **中英文双语同步**：在 Mac 设置窗口或 Web 控制台一键切换 **简体中文 / English**，Mac 菜单栏与墨水屏卡片实时同步。
@@ -96,9 +110,7 @@ PaperCrate 用物理摆放姿态自然区分「挑碟」与「听歌」：
 
 ### 第一步：安装并登录 PaperCrate Mac 伴侣应用
 
-1. 前往 GitHub [**Releases**](https://github.com/sky18Dragon/PaperCrate/releases) 页面，按你的 Mac 芯片下载安装包：
-   - **Apple Silicon（M1 / M2 / M3 / M4）**：`PaperCrate-macOS-arm64.dmg`
-   - **Intel Mac**：`PaperCrate-macOS-x86_64.dmg`
+1. 下载安装包（Apple 芯片 Mac）：[`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg)
 2. 双击打开 `.dmg`，将 **`PaperCrate.app`** 拖入 **`应用程序（/Applications）`** 文件夹。
 3. 启动 **`PaperCrate.app`**，顶部菜单栏会出现 PaperCrate 图标，后台伴侣服务会自动就绪。
    > **首次打开提示**：若下载的是未经过 Apple 公证的社区自编译安装包，首次打开时 macOS 可能提示「无法验证开发者」。请在「系统设置 → 隐私与安全性」底部点击「仍要打开」，或在终端执行 `xattr -dr com.apple.quarantine /Applications/PaperCrate.app` 后重试。
@@ -109,10 +121,10 @@ PaperCrate 用物理摆放姿态自然区分「挑碟」与「听歌」：
 
 ### 第二步：为墨水屏设备烧录固件
 
-如果你尚未烧录 PaperCrate 固件，可直接从 [**Releases**](https://github.com/sky18Dragon/PaperCrate/releases) 下载对应设备的合并固件（无需安装 ESP-IDF）：
+如果你尚未烧录 PaperCrate 固件，可直接下载对应设备的合并固件（无需安装 ESP-IDF）：
 
-- **reTerminal Sticky**：`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`
-- **小纸 Pico（Read Pico）**：`PaperCrate-Read-Pico-ESP32S3-merged.bin`
+- **reTerminal Sticky**：[`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin)
+- **小纸 Pico（Read Pico）**：[`PaperCrate-Read-Pico-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-Read-Pico-ESP32S3-merged.bin)
 
 用 USB-C 数据线将设备连接至电脑，选择以下任一方式烧录：
 
