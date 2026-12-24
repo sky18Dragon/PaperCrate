@@ -74,7 +74,7 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
 - **Intuitive Dual-Posture Interaction**: Stand vertically to play, place horizontally to pause and browse, lay flat on your desk to hold state without accidental triggers. Read Pico also auto-flips 180° in landscape whether USB-C faces up or down.
 - **Tactile Physical-Media Visuals**:
   - **2.5D Cover Flow Shelf (Landscape)**: On both devices, a center sleeve flanked by recessed perspective wings with floor reflections, above the album name and artist.
-  - **3D CD Jewel Case (Portrait)**: Ribbed tray spine, clasp tabs, and contact shadows, with the track title, album progress bar, an Up Next list (2 tracks on Sticky, 3 on Read Pico), and on-screen playback controls in crisp anti-blur e-ink typography.
+  - **3D CD Jewel Case (Portrait)**: Ribbed tray spine, clasp tabs, and contact shadows, with the track title, album progress bar, an Up Next list (next 3 tracks), and on-screen playback controls in crisp anti-blur e-ink typography.
 - **Custom E-Ink Refresh & Anti-Ghosting Pipeline**:
   - **reTerminal Sticky**: Fast `1-bit` differential updates while browsing, periodic ghosting cleanup every 9 fast steps, automatic idle upgrade to 4-level grayscale (`gray4`), and a 16-slot PSRAM LRU cache.
   - **Read Pico**: Integrated Lumi 14-zone CRC32-verified EPDW waveform package, fast `MODE_DU` browsing with 2-second dwell (or tap) upgrade to `MODE_GC16` / `MODE_GL16` 16-level grayscale, strictly preserving factory VCOM from the CW32L010 PMU.

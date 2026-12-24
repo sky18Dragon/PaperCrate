@@ -5,7 +5,7 @@ import io
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
@@ -1270,10 +1270,10 @@ def _make_now_playing_layout(
 
 
 NOW_PLAYING_LAYOUT: dict[str, NowPlayingLayout] = {
-    # Sticky: text starts below the dithered gray4 cast shadow (portrait stage_h = 373). The 800 px
-    # panel fits two roomy Up Next rows; the space a third row took goes to the gaps between blocks.
+    # Sticky: text starts below the dithered gray4 cast shadow (portrait stage_h = 373). Three
+    # Up Next rows end at y = 644, 26 px above the progress bar.
     DEFAULT_PROFILE: _make_now_playing_layout(
-        BSP_W, BSP_H, 1.0, title_y=380, rows=2, row_h=46, sub_gap=40, section_gap=54, header_gap=32,
+        BSP_W, BSP_H, 1.0, title_y=380, row_h=46, sub_gap=40, section_gap=54, header_gap=32,
     ),
     # Read Pico: tight gray16 shadow, so text starts 24 pt below the case bottom edge (539).
     PICO_PROFILE: _make_now_playing_layout(PICO_WIRE_H, PICO_WIRE_W, _PICO_UI_SCALE, title_y=573),
@@ -1308,7 +1308,7 @@ def _render_now_playing(model: RenderModel, profile: str, fmt: str) -> Image.Ima
     s = lay.s
     w, h = lay.w, lay.h
     zh = normalize_language(model.language) == "zh"
-    mid = {"gray16": 102, "gray4": 85}.get(fmt, 0)     # secondary label
+    mid = {"gray16": 102, "gray4": 85}.get(fmt, 0)     # caption labels
     light = {"gray16": 187, "gray4": 170}.get(fmt, 0)  # separators / track remainder
 
     canvas = Image.new("L", (w, h), 255)
@@ -1323,29 +1323,24 @@ def _render_now_playing(model: RenderModel, profile: str, fmt: str) -> Image.Ima
     f_cap = _load_font(s(13))
     f_hdr = _load_font(s(17), bold=True)
     f_row = _load_font(s(18))
-    f_num = _load_font(s(16))
 
-    # Title (primary) + "artist — album" (secondary), leading aligned.
+    # Title (primary) + "artist — album" (secondary), leading aligned. The secondary line is pure black
+    # too: thin strokes in mid gray have no solid core on e-paper, so size and weight set the hierarchy.
     title = model.track_title or model.album_name or ("就绪" if zh else "Ready")
     draw.text((tx, lay.title_y), _truncate_text(draw, title, f_title, tw), fill=0, font=f_title)
     parts = [model.artist] + ([model.album_name] if model.album_name and model.album_name != title else [])
     sub = " — ".join(p for p in parts if p)
     if sub:
-        draw.text((tx, lay.sub_y), _truncate_text(draw, sub, f_sub, tw), fill=mid, font=f_sub)
+        draw.text((tx, lay.sub_y), _truncate_text(draw, sub, f_sub, tw), fill=0, font=f_sub)
 
-    # Up Next: bold section header, numbered rows with inset hairline separators.
+    # Up Next: bold section header, title rows with full-width hairline separators.
     if model.up_next:
         draw.text((tx, lay.header_y), "接下来播放" if zh else "Up Next", fill=0, font=f_hdr)
-        num_w = s(36)
         for i, name in enumerate(model.up_next[: lay.rows]):
             y = lay.list_top + i * lay.row_h
-            draw.line([(tx + num_w, y), (rx - 1, y)], fill=light, width=1)
+            draw.line([(tx, y), (rx - 1, y)], fill=light, width=1)
             cy = y + lay.row_h // 2
-            num = str(model.track_index + 2 + i)
-            draw.text((tx + s(20) - draw.textlength(num, font=f_num) / 2, cy - f_num.size * 0.62),
-                      num, fill=mid, font=f_num)
-            draw.text((tx + num_w, cy - f_row.size * 0.62),
-                      _truncate_text(draw, name, f_row, tw - num_w - s(8)), fill=0, font=f_row)
+            draw.text((tx, cy - f_row.size * 0.62), _truncate_text(draw, name, f_row, tw), fill=0, font=f_row)
 
     # Album position capsule (no knob; e-paper cannot animate elapsed time) + caption labels.
     if model.track_count > 0:
@@ -1441,6 +1436,20 @@ def _render_pico_landscape_image(model: RenderModel, fmt: str) -> Image.Image:
     return _quantize_gray16_l(canvas) if fmt == "gray16" else canvas.convert("1", dither=Image.Dither.NONE).convert("L")
 
 
+# Japanese punctuation missing from the CJK fonts above (drawn as a tofu box) -> same-width glyphs they have.
+_GLYPH_FALLBACKS = str.maketrans({"\u30fb": "\u00b7", "\uff65": "\u00b7", "\u301c": "\uff5e"})  # ・ ･ -> ·, 〜 -> ～
+
+
+def _with_drawable_text(model: RenderModel) -> RenderModel:
+    return replace(
+        model,
+        album_name=(model.album_name or "").translate(_GLYPH_FALLBACKS),
+        track_title=(model.track_title or "").translate(_GLYPH_FALLBACKS),
+        artist=(model.artist or "").translate(_GLYPH_FALLBACKS),
+        up_next=tuple((name or "").translate(_GLYPH_FALLBACKS) for name in model.up_next),
+    )
+
+
 def render_card_image(
     model: RenderModel,
     orient: str,
@@ -1451,6 +1460,7 @@ def render_card_image(
     if orient not in ("landscape", "portrait"):
         raise ValueError(f"Unsupported orient: {orient}")
     prof = validate_profile_format(profile, fmt)
+    model = _with_drawable_text(model)
     if orient == "portrait":
         return _render_now_playing(model, prof.profile_id, fmt)
     if prof.profile_id == DEFAULT_PROFILE:

@@ -681,6 +681,42 @@ def test_now_playing_hides_up_next_when_empty(profile_id: str, fmt: str, levels:
     assert set(img.crop((0, lay.header_y, lay.w, lay.bar_y - 2)).getdata()) == {255}
 
 
+@pytest.mark.parametrize(("profile_id", "fmt", "levels"), _NP_CASES)
+def test_now_playing_shows_three_unnumbered_up_next_rows(profile_id: str, fmt: str, levels: set[int] | None):
+    lay = NOW_PLAYING_LAYOUT[profile_id]
+    assert lay.rows == 3
+    img = render_card_image(_np_model(), orient="portrait", fmt=fmt, profile=profile_id)
+    for row in range(lay.rows):
+        top = lay.list_top + row * lay.row_h
+        assert 0 in set(img.crop((lay.s(24), top + 1, lay.w, top + lay.row_h)).getdata())
+    # Same titles at another album position: the list is identical because rows carry no track number.
+    moved = render_card_image(_np_model(track_index=11), orient="portrait", fmt=fmt, profile=profile_id)
+    box = (0, lay.list_top, lay.w, lay.bar_y - 2)
+    assert img.crop(box).tobytes() == moved.crop(box).tobytes()
+
+
+@pytest.mark.parametrize(("profile_id", "fmt", "levels"), _NP_CASES)
+def test_now_playing_artist_line_has_solid_black_strokes(profile_id: str, fmt: str, levels: set[int] | None):
+    lay = NOW_PLAYING_LAYOUT[profile_id]
+    img = render_card_image(_np_model(), orient="portrait", fmt=fmt, profile=profile_id)
+    assert 0 in set(img.crop((lay.s(24), lay.sub_y, lay.w, lay.header_y)).getdata())
+
+
+@pytest.mark.parametrize("orient", ["portrait", "landscape"])
+@pytest.mark.parametrize(("profile_id", "fmt", "levels"), _NP_CASES)
+def test_japanese_punctuation_renders_with_available_glyphs(
+    profile_id: str, fmt: str, levels: set[int] | None, orient: str
+):
+    def frame(dot: str, wave: str) -> bytes:
+        text = f"ラヴ{dot}ミー{wave}"
+        model = _np_model(track_title=text, album_name=f"A{text}", artist=text, up_next=(text,))
+        return render_card_image(model, orient=orient, fmt=fmt, profile=profile_id).tobytes()
+
+    expected = frame("\u00b7", "\uff5e")
+    assert frame("\u30fb", "\u301c") == expected
+    assert frame("\uff65", "\u301c") == expected
+
+
 @pytest.mark.parametrize("profile_id", [DEFAULT_PROFILE, PICO_PROFILE])
 def test_now_playing_mono_is_binary(profile_id: str):
     lay = NOW_PLAYING_LAYOUT[profile_id]

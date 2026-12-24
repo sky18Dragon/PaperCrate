@@ -17,7 +17,7 @@ extern "C" {
 #define NP_CANVAS_H      800
 #define NP_LIST_TOP      506  /* first "Up Next" row */
 #define NP_ROW_H         46
-#define NP_ROWS          2
+#define NP_ROWS          3
 #define NP_TAP_CTRL_TOP  688  /* transport row tap zone: y >= this, split into thirds */
 
 typedef enum {

@@ -114,14 +114,14 @@ Supported `action` values:
 ### Portrait now-playing tap zones
 
 The portrait frame is an Apple-HIG style player: artwork, title, artist — album, an "Up Next" list of the
-next tracks (two on Sticky, three on Read Pico) (rendered from the player queue, absent outside the local album player), an album
+next three tracks (rendered from the player queue, absent outside the local album player), an album
 position bar, and a glyph-only prev / play-pause / next row anchored to the bottom edge. Firmware hit-tests
 taps in the portrait UI frame (origin top-left) with the constants in `core/now_playing_hit.h`, which
 `mac-bridge/tests/test_now_playing_zones.py` keeps equal to `NOW_PLAYING_LAYOUT` in the renderer:
 
 | Profile | Canvas | Up Next rows (`y`) | Transport row (`y >=`, split into thirds of the width) |
 | --- | --- | --- | --- |
-| `reterminal-sticky-v1` | `480×800` | `506 + 46·row`, rows `0..1` | `688`: prev / play-pause / next |
+| `reterminal-sticky-v1` | `480×800` | `506 + 46·row`, rows `0..2` | `688`: prev / play-pause / next |
 | `read-pico-v1` | `684×1216` | `727 + 57·row`, rows `0..2` | `1056`: prev / play-pause / next |
 
 An Up Next row maps to `track_index + 1 + row` and is ignored past `track_count`. Play-pause sends `"pause"`
