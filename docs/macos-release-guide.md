@@ -6,11 +6,7 @@
 
 1. 加入 Apple Developer Program，并导出 **Developer ID Application** 证书（`.p12`）。
 2. 在 App Store Connect / Apple ID 生成用于 `xcrun notarytool` 的 App-Specific Password，记录 `APPLE_ID`、`APPLE_TEAM_ID`。
-3. 在 GitHub Repository Secrets 配置：
-   - `MACOS_CERT_P12_BASE64`（`.p12` 文件 Base64 编码）
-   - `MACOS_CERT_PASSWORD`
-   - `MACOS_DEVELOPER_ID`（如 `Developer ID Application: Your Name (TEAMID)`）
-   - `APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_PASSWORD`
+3. 将证书导入本机钥匙串，并在终端设置 `APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_PASSWORD` 环境变量（勿写入仓库）。
 
 ## 2. Hardened Runtime 与内嵌签名顺序
 
@@ -51,9 +47,16 @@ xcrun stapler validate "$DMG"
 spctl -a -t exec -vvv mac-bridge/packaging/dist/arm64/PaperCrate.app
 ```
 
-## 4. CI/CD 自动化发布
+## 4. 发布到仓库 `downloads/` 目录
 
-推送 `v*` 标签或手动触发 `.github/workflows/macos-release.yml` 后，GitHub Actions 将并行构建 `arm64`（`macos-15`）与 `x86_64`（`macos-15-intel`）安装包，执行签名、公证、装订，并生成 **Draft GitHub Release**（需维护者确认测试结果后手动发布）。
+macOS 应用只在本地打包，GitHub Actions 不再构建安装包。完成上述步骤后，将 DMG 与校验文件复制到 `downloads/`，提交并推送到 `main`，README 的下载链接即指向新版本：
+
+```bash
+cp mac-bridge/packaging/dist/PaperCrate-macOS-arm64.dmg{,.sha256} downloads/
+(cd downloads && shasum -a 256 -c PaperCrate-macOS-arm64.dmg.sha256)
+```
+
+设备固件仍由 `.github/workflows/firmware-release.yml` 在推送 `v*` 标签时构建，并生成 **Draft GitHub Release**（需维护者确认后手动发布）。
 
 ## 5. 第三方许可证随包声明
 

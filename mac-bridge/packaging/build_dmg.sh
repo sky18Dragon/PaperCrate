@@ -28,7 +28,9 @@ DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 SHA_PATH="${DMG_PATH}.sha256"
 
 STAGE_DIR="$(mktemp -d /tmp/papercrate-dmg.XXXXXX)"
-trap 'rm -rf "${STAGE_DIR}"' EXIT
+WORK_DIR="$(mktemp -d /tmp/papercrate-dmg-work.XXXXXX)"
+RAW_DMG="${WORK_DIR}/raw.dmg"
+trap 'rm -rf "${STAGE_DIR}" "${WORK_DIR}"' EXIT
 
 mkdir -p "${STAGE_DIR}" "${OUT_DIR}"
 ditto "${APP_PATH}" "${STAGE_DIR}/${APP_NAME}.app"
@@ -38,14 +40,14 @@ cp "${SCRIPT_DIR}/THIRD_PARTY_LICENSES.txt" "${STAGE_DIR}/THIRD_PARTY_LICENSES.t
 rm -f "${DMG_PATH}" "${SHA_PATH}"
 created=0
 for attempt in 1 2 3 4 5; do
-  rm -f "${DMG_PATH}"
+  rm -f "${RAW_DMG}"
   sync
   if hdiutil create \
     -volname "${APP_NAME}" \
     -srcfolder "${STAGE_DIR}" \
     -ov \
     -format UDZO \
-    "${DMG_PATH}"; then
+    "${RAW_DMG}"; then
     created=1
     break
   fi
@@ -56,6 +58,10 @@ if [[ "${created}" -ne 1 ]]; then
   echo "hdiutil create failed after 5 attempts" >&2
   exit 1
 fi
+
+# Convert to LZMA (ULMO, macOS 10.15+) so the DMG stays under GitHub's 100 MB per-file limit for
+# downloads/. Creating ULMO directly leaves tens of MB of slack in the file.
+hdiutil convert "${RAW_DMG}" -format ULMO -o "${DMG_PATH}"
 
 (
   cd "${OUT_DIR}"

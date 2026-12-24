@@ -38,6 +38,14 @@ bash mac-bridge/packaging/build_dmg.sh --arch arm64
 - `mac-bridge/packaging/dist/PaperCrate-macOS-arm64.dmg`
 - `mac-bridge/packaging/dist/PaperCrate-macOS-arm64.dmg.sha256`
 
+对外提供下载时，将 DMG 输出到仓库的 `downloads/` 目录并提交（README 的下载链接指向该目录）：
+
+```bash
+bash mac-bridge/packaging/build_dmg.sh --arch arm64 --app mac-bridge/packaging/dist/arm64/PaperCrate.app --out-dir downloads
+```
+
+DMG 使用 LZMA（`ULMO`）压缩，约 `56 MB`；GitHub 拒绝超过 `100 MB` 的单个文件。每次提交的 DMG 都会永久留在 Git 历史中，建议只在正式更新时替换。
+
 ## 4. 构建 `x86_64` 包说明
 
-在 Apple Silicon 主机上已验证 Swift 主程序可通过 `--triple x86_64-apple-macosx13.0` 交叉编译，但完整打包 `x86_64` 运行时还需要 `x86_64` 架构的 Python 3.10、原生 wheel（如 `Pillow`、`pydantic_core`、`watchfiles`、`zeroconf`）及 Node.js tarball。项目已在 `.github/workflows/macos-build.yml` 中配置 `macos-15-intel` Runner 自动完成 `x86_64` 全量构建、审计与 DMG 归档。
+在 Apple Silicon 主机上已验证 Swift 主程序可通过 `--triple x86_64-apple-macosx13.0` 交叉编译，但完整打包 `x86_64` 运行时还需要 `x86_64` 架构的 Python 3.10、原生 wheel（如 `Pillow`、`pydantic_core`、`watchfiles`、`zeroconf`）及 Node.js tarball。GitHub Actions 不再打包 macOS 应用，`x86_64` 安装包需在 Intel Mac 上本地构建。

@@ -37,4 +37,7 @@ mac-bridge/packaging/.cache/
 *.app/
 *.dmg
 *.dmg.sha256
+# Locally built installer published for users
+!downloads/*.dmg
+!downloads/*.dmg.sha256
 *.icns

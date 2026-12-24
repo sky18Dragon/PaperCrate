@@ -19,18 +19,18 @@
 | macOS 13 Ventura | x86_64 | 无 | **未测试** | **未测试** | **未测试** | **未测试** | **未测试** |
 | macOS 14 Sonoma | arm64 | 无 | **未测试** | **未测试** | **未测试** | **未测试** | **未测试** |
 | macOS 14 Sonoma | x86_64 | 无 | **未测试** | **未测试** | **未测试** | **未测试** | **未测试** |
-| macOS 15 Sequoia | arm64 | 无（CI 配置为 `macos-15`） | **未测试** | **未测试** | **未测试**（需本地网络授权） | **未测试** | **未测试** |
-| macOS 15 Sequoia | x86_64 | 无（CI 配置为 `macos-15-intel`） | **未测试** | **未测试** | **未测试** | **未测试** | **未测试** |
+| macOS 15 Sequoia | arm64 | 无（CI 仅在 `macos-15` 运行单元测试） | **未测试** | **未测试** | **未测试**（需本地网络授权） | **未测试** | **未测试** |
+| macOS 15 Sequoia | x86_64 | 无 | **未测试** | **未测试** | **未测试** | **未测试** | **未测试** |
 | macOS 26 Tahoe | arm64 / x86_64 | 无 | **未测试** | **未测试** | **未测试** | **未测试** | **未测试** |
 | **macOS 27.0 (`26A428`)** | **arm64** | **当前开发机真机** | **已通过**（GUI 与隔离运行均通过） | **已通过**（Python 3.10.16 + Node v22.14.0） | **已通过**（HTTP/mDNS/帧服务就绪） | **已通过**（`media-control test` 退出码 0） | **部分支持**（API 可用；本地 ad-hoc 签名未测完整重启登录） |
 | macOS 27.0 | x86_64 | 无 | **部分支持**（Swift 已验证交叉编译为 `x86_64` `minos 13.0`，未运行） | **未测试** | **未测试** | **未测试** | **未测试** |
 
 ## 3. CPU 架构支持策略（arm64 与 x86_64 独立分发）
 
-PaperCrate 选择分别交付 `PaperCrate-macOS-arm64.dmg` 与 `PaperCrate-macOS-x86_64.dmg`，**不采用简单 `lipo` 合并生成 Universal 2**：
+PaperCrate 按架构分别打包（目前仅提供 `PaperCrate-macOS-arm64.dmg`，Intel Mac 需从源码构建），**不采用简单 `lipo` 合并生成 Universal 2**：
 
 - 应用内置了 Python `3.10.16` 及其 C/Rust 原生扩展（`Pillow` + `libfreetype`/`libjpeg`/`libwebp` 等 18 个 `.dylib`、`pydantic_core`、`watchfiles`、`uvloop`、`httptools`、`zeroconf`、`PyYAML`、`websockets`）以及 `Node.js v22.14.0` 二进制，共计近 60 个 Mach-O 文件。
-- 独立架构安装包避免将体积翻倍（单架构 `.app` 为 `228 MB`、`.dmg` 为 `127 MB`），且无需 Apple Silicon 用户安装 Rosetta 2。
+- 独立架构安装包避免将体积翻倍（单架构 `.app` 为 `228 MB`、`.dmg` 约 `56 MB`），且无需 Apple Silicon 用户安装 Rosetta 2。
 
 ## 4. 内嵌 Mach-O 审计结果（`arm64` 本地构建实测）
 
@@ -41,7 +41,7 @@ PaperCrate 选择分别交付 `PaperCrate-macOS-arm64.dmg` 与 `PaperCrate-macOS
 | `Contents/MacOS/PaperCrate` | `arm64` | `13.0` | 无 | **已通过** |
 | Python `3.10.16` + `libpython3.10.dylib` + `site-packages` 扩展 | `arm64`（`uvloop` 含 `x86_64 arm64`） | `11.0` | 无 | **已通过** |
 | 官方 `Node.js v22.14.0` | `arm64` | `11.0` | 无（已取代带 9 个 `minos 15.0` Homebrew dylib 的本地 Node） | **已通过** |
-| 可选 `MediaRemoteAdapter.framework` & `TestClient`（本机 Homebrew 0.9.1） | `arm64` | `27.0` | 无（已通过 `install_name_tool` 修正 `@rpath`） | **注意**：本机 Homebrew 产物 `minos` 为 `27.0`，仅兼容 macOS 27；正式跨版本分发需在 CI 中以 `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` 从源码编译 `media-control`，或在旧系统自动降级为仅直接专辑播放 |
+| 可选 `MediaRemoteAdapter.framework` & `TestClient`（本机 Homebrew 0.9.1） | `arm64` | `27.0` | 无（已通过 `install_name_tool` 修正 `@rpath`） | **注意**：本机 Homebrew 产物 `minos` 为 `27.0`，仅兼容 macOS 27；正式跨版本分发需以 `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` 从源码编译 `media-control`，或在旧系统自动降级为仅直接专辑播放 |
 
 ## 5. `media-control` 跨版本降级机制
 

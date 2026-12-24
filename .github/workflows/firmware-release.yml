@@ -1,0 +1,118 @@
+name: Firmware Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-firmware:
+    name: Build & Release Firmware (ESP32-S3)
+    runs-on: ubuntu-latest
+    # The IDF v6.0.2 image fills the runner disk when pulled through `container:`, so free space first and
+    # run the steps in a container started by hand.
+    defaults:
+      run:
+        shell: docker exec idf bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free Disk Space & Start ESP-IDF Container
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+          docker run -d --name idf \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            espressif/idf:v6.0.2 tail -f /dev/null
+          df -h /
+
+      - name: Build ESP32-S3 Firmware & Package Assets
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware/devices/reterminal-sticky/targets/examples/epd_hello
+          idf.py set-target esp32s3
+          idf.py build
+          mkdir -p dist
+          MERGED_BIN="dist/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin"
+          if ! idf.py merge-bin -o "${MERGED_BIN}"; then
+            (
+              cd build
+              python3 -m esptool --chip esp32s3 merge_bin -o "../${MERGED_BIN}" @flash_args
+            )
+          fi
+          (
+            cd build
+            zip -j "../dist/PaperCrate-reTerminal-Sticky-ESP32S3-split.zip" \
+              epd_hello.bin \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              flash_args
+          )
+          (
+            cd dist
+            sha256sum PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin PaperCrate-reTerminal-Sticky-ESP32S3-split.zip > PaperCrate-reTerminal-Sticky-ESP32S3.sha256
+          )
+
+      - name: Upload Draft Firmware Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3-split.zip
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/dist/PaperCrate-reTerminal-Sticky-ESP32S3.sha256
+
+  release-firmware-read-pico:
+    name: Build & Release Firmware (Read Pico / ESP32-S3, IDF v6.1)
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Read Pico ESP32-S3 Firmware & Package Assets
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware-read-pico/devices/read-pico/targets/examples/epd_hello
+          idf.py set-target esp32s3
+          idf.py build
+          mkdir -p dist
+          MERGED_BIN="dist/PaperCrate-Read-Pico-ESP32S3-merged.bin"
+          if ! idf.py merge-bin -o "${MERGED_BIN}"; then
+            (
+              cd build
+              python3 -m esptool --chip esp32s3 merge_bin -o "../${MERGED_BIN}" @flash_args
+            )
+          fi
+          (
+            cd build
+            zip -j "../dist/PaperCrate-Read-Pico-ESP32S3-split.zip" \
+              epd_hello.bin \
+              bootloader/bootloader.bin \
+              partition_table/partition-table.bin \
+              flash_args
+          )
+          (
+            cd dist
+            sha256sum PaperCrate-Read-Pico-ESP32S3-merged.bin PaperCrate-Read-Pico-ESP32S3-split.zip > PaperCrate-Read-Pico-ESP32S3.sha256
+          )
+
+      - name: Upload Draft Read Pico Firmware Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/dist/PaperCrate-Read-Pico-ESP32S3-merged.bin
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/dist/PaperCrate-Read-Pico-ESP32S3-split.zip
+            firmware-read-pico/devices/read-pico/targets/examples/epd_hello/dist/PaperCrate-Read-Pico-ESP32S3.sha256

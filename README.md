@@ -26,11 +26,11 @@ PaperCrate separates album browsing from active listening through physical postu
 
 | For | File |
 | --- | --- |
-| **Mac app** (Apple Silicon, macOS 13.0+) | [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg) |
+| **Mac app** (Apple Silicon, macOS 13.0+) | [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/raw/main/downloads/PaperCrate-macOS-arm64.dmg) |
 | **reTerminal Sticky firmware** | [`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin) |
 | **Read Pico (`小纸 Pico`) firmware** | [`PaperCrate-Read-Pico-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-Read-Pico-ESP32S3-merged.bin) |
 
-These links always point to the latest version. Checksums are in [`SHA256SUMS.txt`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/SHA256SUMS.txt); older versions are on the [Releases](https://github.com/sky18Dragon/PaperCrate/releases) page. See [Quick Start](#quick-start-end-user-guide) for installation and flashing.
+These links always point to the latest version. The Mac app is built locally and stored in [`downloads/`](downloads/) with its [checksum](downloads/PaperCrate-macOS-arm64.dmg.sha256); firmware checksums are in [`SHA256SUMS.txt`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/SHA256SUMS.txt). Older versions are on the [Releases](https://github.com/sky18Dragon/PaperCrate/releases) page. See [Quick Start](#quick-start-end-user-guide) for installation and flashing.
 
 > The desktop-mirroring component in the prebuilt app requires macOS 27 or later; direct album playback works on earlier versions. There is no prebuilt app for Intel Macs yet, so please [build from source](#1-mac-bridge-source-dev--app-packaging).
 
@@ -110,7 +110,7 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
 
 ### Step 1: Install & Sign In to `PaperCrate.app`
 
-1. Download the app (Apple Silicon Macs): [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg)
+1. Download the app (Apple Silicon Macs): [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/raw/main/downloads/PaperCrate-macOS-arm64.dmg)
 2. Open the `.dmg` and drag **`PaperCrate.app`** into **`/Applications`**.
 3. Launch **`PaperCrate.app`** — the PaperCrate icon appears in your macOS menu bar and starts the background bridge automatically.
    > **First-launch note**: If you use a community/self-built `.dmg` that is ad-hoc signed without Apple notarization, macOS Gatekeeper may block the first launch. Go to **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/PaperCrate.app`.
@@ -254,6 +254,9 @@ cd ..
 bash mac-bridge/packaging/build_app.sh --arch arm64
 bash mac-bridge/scripts/verify_bundle.sh mac-bridge/packaging/dist/arm64/PaperCrate.app arm64
 bash mac-bridge/packaging/build_dmg.sh --arch arm64
+
+# Publish: write the DMG and checksum into downloads/, then commit them
+bash mac-bridge/packaging/build_dmg.sh --arch arm64 --app mac-bridge/packaging/dist/arm64/PaperCrate.app --out-dir downloads
 ```
 
 ### 2. Build Firmware from Source

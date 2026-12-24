@@ -1,0 +1,52 @@
+name: macOS CI Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  unit-tests:
+    name: Unit & Protocol Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Firmware Host C99 Tests
+        run: |
+          clang -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+            firmware/tests/test_posture_fsm.c \
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/posture_fsm.c \
+            -lm -o /tmp/test_posture_fsm && /tmp/test_posture_fsm
+
+          clang -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core \
+            firmware/tests/test_mini_json.c \
+            firmware/devices/reterminal-sticky/targets/examples/epd_hello/main/core/mini_json.c \
+            -o /tmp/test_mini_json && /tmp/test_mini_json
+
+      - name: Set up Python & Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Python & Node.js Bridge Tests
+        run: |
+          cd mac-bridge
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+          (cd ncm-api && npm ci)
+          node --check ncm-api/server.mjs
+          node --test tests/test_ncm_api.mjs
+          bash -n run.sh
+          PYTHONPATH=src .venv/bin/pytest -v tests/
+
+      - name: Run Swift Unit Tests
+        run: |
+          cd mac-bridge/macos-app
+          swift run PaperCrateCoreTestRunner
+          swift test

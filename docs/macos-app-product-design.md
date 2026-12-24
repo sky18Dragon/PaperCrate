@@ -10,7 +10,7 @@ PaperCrate macOS 菜单栏应用（`PaperCrate.app`）是 **Seeed Studio reTermi
 
 ## 2. 用户使用流程
 
-1. 下载 `PaperCrate-macOS-arm64.dmg`（或 CI 生成的 `x86_64` 安装包）。
+1. 下载 `PaperCrate-macOS-arm64.dmg`（位于仓库 `downloads/` 目录）。
 2. 将 `PaperCrate.app` 拖入 `/Applications`。
 3. 双击启动应用；顶部菜单栏与弹出状态面板使用「概念 B · 白桦木唱片箱」品牌图标（`PaperCrate.app` 同步内置匹配 macOS 规范的 `AppIcon.icns`，适配 Retina 显示器）。
 4. 后台服务自动就绪后，点击菜单栏图标打开状态面板：

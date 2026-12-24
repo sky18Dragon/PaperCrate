@@ -26,11 +26,11 @@ PaperCrate 用物理摆放姿态自然区分「挑碟」与「听歌」：
 
 | 用途 | 下载 |
 | --- | --- |
-| **Mac 应用**（Apple 芯片，macOS 13.0+） | [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg) |
+| **Mac 应用**（Apple 芯片，macOS 13.0+） | [`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/raw/main/downloads/PaperCrate-macOS-arm64.dmg) |
 | **reTerminal Sticky 固件** | [`PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-reTerminal-Sticky-ESP32S3-merged.bin) |
 | **小纸 Pico / Read Pico 固件** | [`PaperCrate-Read-Pico-ESP32S3-merged.bin`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-Read-Pico-ESP32S3-merged.bin) |
 
-链接始终指向最新版本；校验值见 [`SHA256SUMS.txt`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/SHA256SUMS.txt)，历史版本见 [Releases](https://github.com/sky18Dragon/PaperCrate/releases)。安装与烧录步骤见[快速上手](#快速上手普通用户指南)。
+链接始终指向最新版本；Mac 安装包由本地打包后存放在 [`downloads/`](downloads/) 目录（[校验值](downloads/PaperCrate-macOS-arm64.dmg.sha256)），固件校验值见 [`SHA256SUMS.txt`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/SHA256SUMS.txt)，历史版本见 [Releases](https://github.com/sky18Dragon/PaperCrate/releases)。安装与烧录步骤见[快速上手](#快速上手普通用户指南)。
 
 > 预编译安装包中的网易云音乐桌面端同步组件需要 macOS 27 或更高版本；更低版本的系统仍可直接播放专辑。Intel Mac 暂无预编译安装包，请[从源码构建](#1-mac-bridge-源码运行与打包)。
 
@@ -110,7 +110,7 @@ PaperCrate 用物理摆放姿态自然区分「挑碟」与「听歌」：
 
 ### 第一步：安装并登录 PaperCrate Mac 伴侣应用
 
-1. 下载安装包（Apple 芯片 Mac）：[`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/releases/latest/download/PaperCrate-macOS-arm64.dmg)
+1. 下载安装包（Apple 芯片 Mac）：[`PaperCrate-macOS-arm64.dmg`](https://github.com/sky18Dragon/PaperCrate/raw/main/downloads/PaperCrate-macOS-arm64.dmg)
 2. 双击打开 `.dmg`，将 **`PaperCrate.app`** 拖入 **`应用程序（/Applications）`** 文件夹。
 3. 启动 **`PaperCrate.app`**，顶部菜单栏会出现 PaperCrate 图标，后台伴侣服务会自动就绪。
    > **首次打开提示**：若下载的是未经过 Apple 公证的社区自编译安装包，首次打开时 macOS 可能提示「无法验证开发者」。请在「系统设置 → 隐私与安全性」底部点击「仍要打开」，或在终端执行 `xattr -dr com.apple.quarantine /Applications/PaperCrate.app` 后重试。
@@ -254,6 +254,9 @@ cd ..
 bash mac-bridge/packaging/build_app.sh --arch arm64
 bash mac-bridge/scripts/verify_bundle.sh mac-bridge/packaging/dist/arm64/PaperCrate.app arm64
 bash mac-bridge/packaging/build_dmg.sh --arch arm64
+
+# 发布：将 DMG 与校验文件输出到 downloads/，随后提交
+bash mac-bridge/packaging/build_dmg.sh --arch arm64 --app mac-bridge/packaging/dist/arm64/PaperCrate.app --out-dir downloads
 ```
 
 ### 2. 从源码编译固件
