@@ -19,7 +19,7 @@ Device: reterminal-sticky; Target: esp-idf/reterminal-sticky; example: epd&#95;h
 ## Scenarios
 
 - USB-C powered always-on desktop music frame with automatic landscape-to-play and portrait-to-pause posture control
-- Touch horizontal swipe and physical tilt browsing of personal record shelf (/album/sublist) with 2-second dwell auto-play
+- Touch horizontal swipe and button browsing of personal record shelf (/album/sublist) with 2-second dwell auto-play
 - Hybrid 1-bit fast refresh while browsing and 4-level grayscale full refresh when settled
 
 ## Bill of materials

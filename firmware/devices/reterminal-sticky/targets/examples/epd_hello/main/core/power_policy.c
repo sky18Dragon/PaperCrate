@@ -51,8 +51,7 @@ void power_policy_note_epd_slept(power_policy_t *p)
 
 bool power_policy_update_motion(power_policy_t *p,
                                 float ax, float ay, float az,
-                                bool posture_transitioning,
-                                bool tilt_candidate)
+                                bool posture_transitioning)
 {
     if (!p) return false;
 
@@ -74,7 +73,7 @@ bool power_policy_update_motion(power_policy_t *p,
     p->ref_ay += alpha * dy;
     p->ref_az += alpha * dz;
 
-    if (delta > POWER_ACCEL_MOTION_DELTA_G || posture_transitioning || tilt_candidate) {
+    if (delta > POWER_ACCEL_MOTION_DELTA_G || posture_transitioning) {
         p->idle_ms = 0U;
         p->gyro_hold_ms = POWER_GYRO_HOLD_MS;
         p->fast_loop_ms = POWER_FAST_LOOP_WINDOW_MS;

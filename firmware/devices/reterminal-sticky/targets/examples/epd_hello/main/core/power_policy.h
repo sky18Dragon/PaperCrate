@@ -78,8 +78,7 @@ void power_policy_note_epd_slept(power_policy_t *p);
 
 bool power_policy_update_motion(power_policy_t *p,
                                 float ax, float ay, float az,
-                                bool posture_transitioning,
-                                bool tilt_candidate);
+                                bool posture_transitioning);
 
 void power_policy_tick(power_policy_t *p, uint32_t dt_ms);
 

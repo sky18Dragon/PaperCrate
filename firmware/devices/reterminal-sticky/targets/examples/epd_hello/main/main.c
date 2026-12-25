@@ -6,11 +6,10 @@
  * - GT911 GPIO21 interrupt-driven touch + clean sleep/power-down
  * - Wi-Fi MAX_MODEM (listen_interval=5) + HTTP Keep-Alive + adaptive polling
  * - Landscape Cover Flow record shelf (pause + browse), portrait now-playing player (play):
- *   tap prev / play-pause / next or an "Up Next" row, swipe to change track
+ *   tap prev / play-pause / next or an "Up Next" row, swipe or UP/DOWN to change track
  * - Landscape-shelf battery-idle auto Deep Sleep preserving the displayed shelf
  */
 #include <limits.h>
-#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -82,6 +81,20 @@ static esp_err_t select_album_for_posture(const sticky_wifi_cfg_t *cfg,
     return bridge_client_select_album(cfg, "crate", album_index, posture_name(posture),
                                       posture == POWER_PLAY_POSTURE,
                                       batt->soc_pct, batt->ext_power, st);
+}
+
+/* Portrait now-playing track skip shared by swipes and the UP / DOWN buttons. */
+static esp_err_t skip_track(const sticky_wifi_cfg_t *cfg,
+                            bool next,
+                            const char *source,
+                            posture_t posture,
+                            const sticky_battery_t *batt,
+                            bridge_state_t *st)
+{
+    const char *cmd = next ? "next_track" : "prev_track";
+    ESP_LOGI(TAG, "Portrait %s -> %s", source, cmd);
+    return bridge_client_send_cmd(cfg, cmd, "crate", st->album_index, posture_name(posture),
+                                  batt->soc_pct, batt->ext_power, st);
 }
 
 /* Portrait now-playing tap: transport thirds and "Up Next" rows (zones in core/now_playing_hit.h). */
@@ -326,9 +339,8 @@ void app_main(void)
 
         /* 1. Posture, accel motion detect & on-demand gyro */
         if (sticky_imu_read(&imu) == ESP_OK && imu.valid) {
-            bool tilt_cand = (fsm.stable == POSTURE_LANDSCAPE && fabsf(imu.ay_g) > 0.17f);
             power_policy_update_motion(&policy, imu.ax_g, imu.ay_g, imu.az_g,
-                                       fsm.last_cand != fsm.stable, tilt_cand);
+                                       fsm.last_cand != fsm.stable);
             sticky_imu_set_gyro_active(power_policy_want_gyro(&policy));
 
             posture_event_t pe = posture_fsm_update(&fsm, dt_ms,
@@ -359,23 +371,6 @@ void app_main(void)
                 posture_synced = bridge_client_send_cmd(&wifi_cfg, "pause", "crate", bstate.album_index,
                                                         "landscape", batt.soc_pct, batt.ext_power, &bstate) == ESP_OK;
                 refresh_mono = refresh_mono || posture_synced;
-            } else if (!shown_offline &&
-                       (pe == POSTURE_EVT_TILT_NEXT || pe == POSTURE_EVT_TILT_PREV) &&
-                       bstate.album_count > 0) {
-                if (!pending_confirm) {
-                    browse_idx = bstate.album_index;
-                    browse_shelf_ver = bstate.shelf_ver;
-                }
-                browse_idx = (pe == POSTURE_EVT_TILT_NEXT)
-                    ? (browse_idx + 1) % bstate.album_count
-                    : (browse_idx < 0 ? bstate.album_count - 1 : (browse_idx - 1 + bstate.album_count) % bstate.album_count);
-                pending_confirm = true;
-                preview_visible_us = 0;
-                refresh_fast_browse = true;
-                power_policy_note_activity(&policy, true);
-                epd_refresh_policy_note_activity(&rpolicy, now_us);
-                ESP_LOGI(TAG, "Tilt %s -> preview idx=%d",
-                         (pe == POSTURE_EVT_TILT_NEXT) ? "NEXT" : "PREV", browse_idx);
             }
         }
 
@@ -392,11 +387,8 @@ void app_main(void)
             if (te.type == TOUCH_EVT_SWIPE_LEFT || te.type == TOUCH_EVT_SWIPE_RIGHT) {
                 if (!landscape) {
                     pending_confirm = false;
-                    const char *track_cmd = (te.type == TOUCH_EVT_SWIPE_LEFT) ? "next_track" : "prev_track";
-                    ESP_LOGI(TAG, "Portrait swipe %s -> %s",
-                             (te.type == TOUCH_EVT_SWIPE_LEFT) ? "LEFT" : "RIGHT", track_cmd);
-                    if (bridge_client_send_cmd(&wifi_cfg, track_cmd, "crate", bstate.album_index,
-                                               posture_name(fsm.stable), batt.soc_pct, batt.ext_power, &bstate) == ESP_OK) {
+                    if (skip_track(&wifi_cfg, te.type == TOUCH_EVT_SWIPE_LEFT, "swipe",
+                                   fsm.stable, &batt, &bstate) == ESP_OK) {
                         refresh_mono = true;
                     }
                 } else if (!shown_offline && bstate.album_count > 0) {
@@ -442,6 +434,12 @@ void app_main(void)
             pending_confirm = false;
             refresh_gray4 = true;
             poll_ms = POWER_POLL_ACTIVE_MS;
+        } else if (!shown_offline && !landscape &&
+                   (ke == KEY_EVT_UP_SHORT || ke == KEY_EVT_DOWN_SHORT)) {
+            if (skip_track(&wifi_cfg, ke == KEY_EVT_DOWN_SHORT, "key",
+                           fsm.stable, &batt, &bstate) == ESP_OK) {
+                refresh_mono = true;
+            }
         } else if (!shown_offline &&
                    (ke == KEY_EVT_UP_SHORT || ke == KEY_EVT_DOWN_SHORT) &&
                    bstate.album_count > 0) {
@@ -455,7 +453,7 @@ void app_main(void)
             pending_confirm = true;
             preview_visible_us = 0;
             refresh_fast_browse = true;
-            ESP_LOGI(TAG, "Key %s -> preview album idx=%d",
+            ESP_LOGI(TAG, "Shelf key %s -> preview album idx=%d",
                      (ke == KEY_EVT_DOWN_SHORT) ? "DOWN" : "UP", browse_idx);
         }
 

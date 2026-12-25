@@ -36,23 +36,23 @@ static void test_gyro_ondemand_and_motion_trigger(void)
     assert(power_policy_want_gyro(&p) == false);
 
     /* Baseline resting accel sample */
-    assert(power_policy_update_motion(&p, 0.0f, -0.94f, 0.34f, false, false) == false);
+    assert(power_policy_update_motion(&p, 0.0f, -0.94f, 0.34f, false) == false);
     assert(power_policy_want_gyro(&p) == false);
 
     /* Small noise within 0.08g stays off */
-    assert(power_policy_update_motion(&p, 0.01f, -0.94f, 0.34f, false, false) == false);
+    assert(power_policy_update_motion(&p, 0.01f, -0.94f, 0.34f, false) == false);
     assert(power_policy_want_gyro(&p) == false);
 
-    /* Significant pickup/tilt wakes gyro for 3s */
-    assert(power_policy_update_motion(&p, 0.25f, -0.88f, 0.40f, false, false) == true);
+    /* Significant pickup motion wakes gyro for 3s */
+    assert(power_policy_update_motion(&p, 0.25f, -0.88f, 0.40f, false) == true);
     assert(power_policy_want_gyro(&p) == true);
     assert(p.idle_ms == 0U);
 
     power_policy_tick(&p, POWER_GYRO_HOLD_MS);
     assert(power_policy_want_gyro(&p) == false);
 
-    /* Tilt candidate also keeps gyro awake */
-    assert(power_policy_update_motion(&p, 0.25f, -0.88f, 0.40f, false, true) == true);
+    /* A posture transition also keeps gyro awake */
+    assert(power_policy_update_motion(&p, 0.25f, -0.88f, 0.40f, true) == true);
     assert(power_policy_want_gyro(&p) == true);
 
     printf("[PASS] test_gyro_ondemand_and_motion_trigger\n");

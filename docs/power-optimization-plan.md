@@ -78,7 +78,7 @@
    - `bsp_epd_update` / `bsp_epd_update_gray4` 等待 `BUSY` 空闲结束后，向 SSD1677 发送 Deep Sleep Mode 1 命令 `0x10`（参数 `0x01`），随后延时 2 ms 拉低 `BSP_PIN_EPD_EN`（`GPIO47`）并做好 SPI 引脚隔离，彻底消除面板静止期漏电。下次刷新时先拉高 `GPIO47` 并走硬件 `RST` 复位唤醒（现有 `epd_update` 已在 `s_full_needed || !s_partial_prepared` 时做复位，需确保局部快刷前也先确保上电）。
 3. **关闭常驻 104 Hz 陀螺仪 + 降频加速度计**（`sticky_i2c1.c`）：
    - **常态（静止 / 监听姿态）**：将 `LSM6DS3_REG_CTRL2` 设为 `0x00`（陀螺仪 Power-Down），直接省下约 **~1 mA**；`LSM6DS3_REG_CTRL1` 设为低功耗低采样率（如 `26 Hz` Low-Power 模式 `0x20` + `CTRL6_C` 开启 `XL_HM_MODE=1`）。
-   - **按需激活陀螺仪**：仅当检测到加速度倾角偏离静止阈值（手拿起设备准备做 Tilt 切专辑动作）时，短暂唤醒陀螺仪（`0x40`）2–3 秒完成倾斜判定，稳定后立即回到 Power-Down。
+   - **按需激活陀螺仪**：仅当检测到加速度倾角偏离静止阈值（手拿起设备准备切换横竖姿态）时，短暂唤醒陀螺仪（`0x40`）2–3 秒完成姿态稳定判定，稳定后立即回到 Power-Down。
 4. **Wi-Fi 切换 `WIFI_PS_MAX_MODEM` + 自适应轮询 + HTTP Keep-Alive**（`sticky_wifi.c` + `bridge_client.c` + `main.c`）：
    - 电池供电时配置 `sta.listen_interval = 5`（约 512 ms）并启用 `esp_wifi_set_ps(WIFI_PS_MAX_MODEM)`；插电（`batt.ext_power`）时切回 `WIFI_PS_NONE`。
    - `bridge_client.c` 复用持久 `esp_http_client_handle_t`（HTTP Keep-Alive），避免每 2 s 重新 TCP 三次握手。

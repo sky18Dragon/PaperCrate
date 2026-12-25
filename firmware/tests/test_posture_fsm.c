@@ -79,30 +79,26 @@ static void test_bump_and_high_gyro_rejected(void)
     printf("[PASS] test_bump_and_high_gyro_rejected\n");
 }
 
-static void test_tilt_pulse_and_cooldown(void)
+static void test_tilt_and_return_is_ignored(void)
 {
     posture_fsm_t fsm;
     posture_fsm_init(&fsm);
     assert(step(&fsm, 16, 50, -0.942f, 0.087f, 0.398f, 0, 0, 0) == POSTURE_EVT_LANDSCAPE);
-    /* Wait cooldown + arm at 0 deg */
     assert(step(&fsm, 35, 50, -0.94f, 0.0f, 0.34f, 0, 0, 0) == POSTURE_EVT_NONE);
 
-    /* Tilt +30 deg for 250 ms (5 * 50ms) then return to 0 deg */
+    /* Tilting +/-30 deg for 250 ms and returning must not browse albums or change posture. */
     float rad = 30.0f * (float)M_PI / 180.0f;
     float ax = -0.94f * cosf(rad);
     float ay = 0.94f * sinf(rad);
-    assert(step(&fsm, 5, 50, ax, ay, 0.34f, 0, 0, 10.0f) == POSTURE_EVT_NONE);
-
-    posture_event_t e = posture_fsm_update(&fsm, 50, -0.94f, 0.0f, 0.34f, 0, 0, 0);
-    assert(e == POSTURE_EVT_TILT_NEXT);
-
-    /* Immediate repeat tilt within 1200 ms cooldown must be suppressed */
-    assert(step(&fsm, 4, 50, ax, ay, 0.34f, 0, 0, 10.0f) == POSTURE_EVT_NONE);
-    assert(step(&fsm, 4, 50, -0.94f, 0.0f, 0.34f, 0, 0, 0) == POSTURE_EVT_NONE);
-    printf("[PASS] test_tilt_pulse_and_cooldown\n");
+    for (int dir = -1; dir <= 1; dir += 2) {
+        assert(step(&fsm, 5, 50, ax, (float)dir * ay, 0.34f, 0, 0, 10.0f) == POSTURE_EVT_NONE);
+        assert(step(&fsm, 30, 50, -0.94f, 0.0f, 0.34f, 0, 0, 0) == POSTURE_EVT_NONE);
+        assert(fsm.stable == POSTURE_LANDSCAPE);
+    }
+    printf("[PASS] test_tilt_and_return_is_ignored\n");
 }
 
-static void test_continuous_rotation_cancels_tilt(void)
+static void test_continuous_rotation_to_portrait(void)
 {
     posture_fsm_t fsm;
     posture_fsm_init(&fsm);
@@ -118,11 +114,11 @@ static void test_continuous_rotation_cancels_tilt(void)
         assert(step(&fsm, 3, 50, ax, ay, 0.34f, 0, 0, 20.0f) == POSTURE_EVT_NONE);
     }
 
-    /* Settle in portrait for 800 ms -> emits PORTRAIT, never TILT_* */
+    /* Settle in portrait for 800 ms -> emits a single PORTRAIT event */
     posture_event_t e = step(&fsm, 16, 50, -0.05f, 0.94f, 0.34f, 0, 0, 0);
     assert(e == POSTURE_EVT_PORTRAIT);
     assert(fsm.stable == POSTURE_PORTRAIT);
-    printf("[PASS] test_continuous_rotation_cancels_tilt\n");
+    printf("[PASS] test_continuous_rotation_to_portrait\n");
 }
 
 static void test_stalled_loop_cannot_confirm_from_one_sample(void)
@@ -147,8 +143,8 @@ int main(void)
     test_rotate_to_portrait();
     test_flat_holds_playback_state();
     test_bump_and_high_gyro_rejected();
-    test_tilt_pulse_and_cooldown();
-    test_continuous_rotation_cancels_tilt();
+    test_tilt_and_return_is_ignored();
+    test_continuous_rotation_to_portrait();
     test_stalled_loop_cannot_confirm_from_one_sample();
     printf("All 7 posture_fsm tests PASSED.\n");
     return 0;

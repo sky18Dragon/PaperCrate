@@ -95,7 +95,7 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
 
 | Device | Display | Grayscale & Styling | Sensors & Controls | Firmware / SDK |
 | --- | --- | --- | --- | --- |
-| **Seeed Studio reTerminal Sticky** | `3.97"` SSD1677<br/>`480×800` | 4-level grayscale (`gray4`)<br/>Landscape Cover Flow + Portrait 3D CD Case | 6-axis IMU (posture + landscape tilt browsing), touch, `UP`/`DOWN`/`AI` buttons, `BQ27220` fuel gauge | [firmware/](firmware/)<br/>ESP-IDF `v6.0.2` |
+| **Seeed Studio reTerminal Sticky** | `3.97"` SSD1677<br/>`480×800` | 4-level grayscale (`gray4`)<br/>Landscape Cover Flow + Portrait 3D CD Case | 6-axis IMU (posture), touch, `UP`/`DOWN`/`AI` buttons, `BQ27220` fuel gauge | [firmware/](firmware/)<br/>ESP-IDF `v6.0.2` |
 | **MindReset Read Pico (`小纸 Pico`)** | `4.7"` E0470<br/>`1216×684` | 16-level grayscale (`gray16`)<br/>Landscape Cover Flow + Portrait 3D CD Case + Lumi 14-zone LUT | 3-axis accel (posture + 180° landscape auto-flip), touch + bezel `KEY1`/`KEY2`/`KEY3`, `CW32L010` PMU | [firmware-read-pico/](firmware-read-pico/)<br/>ESP-IDF `v6.1` |
 
 ### Requirements
@@ -161,12 +161,12 @@ Connect the device via USB-C and flash using either option:
 | --- | --- |
 | **Place Horizontally** | Pause playback and switch to the landscape 2.5D Cover Flow shelf |
 | **Stand Vertically** | Switch to the portrait now-playing view and play / resume the selected album (an album just previewed on the shelf starts immediately) |
-| **Lay Flat on Desk** | Hold current playback state without triggering posture or tilt actions |
+| **Lay Flat on Desk** | Hold current playback state without triggering posture actions |
 | **Landscape Swipe Left / Right** | Fast-flip next / previous album in Cover Flow (2 s dwell or tap selects; stand it up to play) |
-| **Landscape Gentle Tilt & Return** | Hands-free next / previous album browse (2 s dwell or tap selects) |
 | **Portrait Swipe Left / Right** | Skip to **next / previous track** (also controls `NeteaseMusic.app` when mirroring) |
 | **Portrait Tap** | Bottom controls: **previous / play-pause / next**; an Up Next row jumps straight to that track |
-| **`UP` / `DOWN` Short Press** | Previous (`UP`) / next (`DOWN`) album in either orientation (2 s dwell or tap selects) |
+| **Landscape `UP` / `DOWN` Short Press** | Previous (`UP`) / next (`DOWN`) album (2 s dwell or tap selects) |
+| **Portrait `UP` / `DOWN` Short Press** | Previous (`UP`) / next (`DOWN`) track |
 | **`AI` Short Press** | Force a full 4-level grayscale refresh to clear any ghosting |
 | **`AI` Hold 2 s** | Enter deep sleep (press `AI` to wake); also auto-sleeps after 5 min idle on the landscape shelf on battery while keeping the cover visible (wake via pickup or `AI`) |
 | **`UP + DOWN` Hold 2 s** | Re-open `PaperCrate-Setup` Wi-Fi provisioning portal |

@@ -17,18 +17,18 @@
 ## 2. Functional Requirements
 
 ### 2.1 Posture & Playback Control
-- **Flat Guard (`|az| > 0.88g`)**: Hold current playback state; ignore posture switches and tilt pulses.
+- **Flat Guard (`|az| > 0.88g`)**: Hold current playback state; ignore posture switches.
 - **In-Plane Gravity Angle (`atan2(|ay|, |ax|)`) with Hysteresis**:
   - **Landscape (Play)**: `phi <= 25°` (hysteresis exit `> 35°`), stable 800 ms with `|gyro| < 35 dps` → sends explicit `PLAY`.
   - **Portrait (Pause)**: `phi >= 65°` (hysteresis exit `< 55°`), stable 800 ms with `|gyro| < 35 dps` → sends explicit `PAUSE`.
-- **Cooldown & Anti-Trigger**: 1500 ms cooldown after posture transition; physical tilt-and-return pulse (22°–52° for 120–900 ms, cancelled if `>= 52°`, 1200 ms cooldown) active only in stable `LANDSCAPE`.
+- **Cooldown & Anti-Trigger**: 1500 ms cooldown after posture transition. Tilting the device never browses albums.
 
 ### 2.2 Shelf, Browsing & Dual-Mode Option B Playback
 - **Dual-Mode Playback Engine (Mac Bridge)**:
   - **Mode 1 (`album_player`)**: Mac bridge fetches full-album track streams via `@neteasecloudmusicapienhanced/api` (after one-time QR login; cookies kept local) and plays sequentially via macOS `afplay` with zero client UI fragility.
   - **Mode 2 (`netease_mirror`)**: When the user plays audio in `NeteaseMusic.app`, `media-control` automatically takes over metadata/artwork sync and `play`/`pause`/`next`/`prev` control.
 - **Personal record shelf**: `"crate"` (`/album/sublist`).
-- **2-second Dwell Auto-Play**: Flipping via horizontal swipe or tilt updates preview with fast 1-bit refresh (~859 ms); settling 2.0 s (or tapping/OK) commits `select_album` and upgrades to 4-level grayscale (~1400 ms).
+- **2-second Dwell Auto-Play**: Flipping via horizontal swipe or `UP`/`DOWN` in landscape updates preview with fast 1-bit refresh (~859 ms); settling 2.0 s (or tapping/OK) commits `select_album` and upgrades to 4-level grayscale (~1400 ms).
 
 ### 2.3 Display & Refresh Strategy
 - **Browsing**: Pre-rendered 1-bit Floyd-Steinberg dithered covers pushed via `bsp_epd_update(..., false)` for fast, flash-free transitions.
