@@ -343,7 +343,15 @@ PaperCrate/
 
 ---
 
+## 许可证
+
+PaperCrate 自有代码采用 [Apache License 2.0](LICENSE) 发布。保留许可证与版权声明的前提下，你可以使用、修改和再分发，包括商业用途。
+
+第三方内容仍适用各自的条款，包括小纸 Pico 固件中的 LGPL-3.0 `epdiy` 驱动，以及不在 Apache-2.0 授权范围内的 Lumi 波形数据。再分发前请先阅读 [`NOTICE`](NOTICE)。
+
+---
+
 ## 致谢与声明
 
 - 感谢开源生态项目：ESP-IDF、epdiy、FastAPI、Pillow、python-zeroconf、`@neteasecloudmusicapienhanced/api`、`media-control` 以及社区硬件参考驱动（完整第三方开源许可声明见 [`mac-bridge/packaging/THIRD_PARTY_LICENSES.txt`](mac-bridge/packaging/THIRD_PARTY_LICENSES.txt)）。
-- **免责声明**：PaperCrate 为独立开源社区项目，与网易云音乐、Seeed Studio、MindReset 无官方隶属或商业合作关系；请仅将本项目用于个人学习与私人音乐体验。
+- **免责声明**：PaperCrate 为独立开源社区项目，与网易云音乐、Seeed Studio、MindReset 无官方隶属或商业合作关系。本项目的许可证不包含网易云音乐服务、音乐内容或专辑封面的使用权；商用时请自行取得所需授权。
