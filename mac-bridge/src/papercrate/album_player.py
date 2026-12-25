@@ -249,7 +249,9 @@ class AlbumPlayer:
         if gen_to_start is not None:
             threading.Thread(target=self._play_current, args=(gen_to_start,), daemon=True).start()
             return True
-        return self._proc is not None
+        with self._lock:
+            # Already playing, or the current track is still downloading: nothing to restart.
+            return self._proc is not None or (bool(self._tracks) and not (self._stopping or self._ended))
 
     def next_track(self) -> bool:
         return self._restart_at(lambda i, n: (i + 1) % n)

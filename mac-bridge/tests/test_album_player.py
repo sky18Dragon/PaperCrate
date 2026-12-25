@@ -114,3 +114,22 @@ def test_play_track_rejects_out_of_range_without_restarting():
     assert player.play_track(5) is False
     assert player.play_track(-1) is False
     assert player._generation == gen and player.track_index == 0
+
+
+def test_resume_while_track_is_downloading_does_not_ask_for_restart(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    player = AlbumPlayer(resolve_url=lambda tid: None)
+
+    def slow_download(tid: str) -> None:
+        entered.set()
+        release.wait(timeout=2.0)
+
+    monkeypatch.setattr(player, "_download_audio", slow_download)
+    tracks = [TrackItem(id=str(i), name="t", artist="") for i in range(3)]
+    assert player.start_album(tracks, start_index=2)
+    assert entered.wait(timeout=1.0)
+    assert player.resume() is True
+    assert player.track_index == 2
+    player.stop()
+    release.set()
+    assert player.resume() is False

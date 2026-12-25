@@ -709,6 +709,26 @@ class PaperCrateController:
         self.state.cover_hash = self._hash_bytes(self._current_cover)
         self.state.frame_ver += 1
 
+    def _is_loaded_album_locked(self, album_id: str) -> bool:
+        return (
+            self.state.mode == "album_player"
+            and bool(album_id)
+            and album_id == self.state.album_id == self._loaded_album_id
+        )
+
+    def _keep_loaded_album_locked(self, play: bool) -> bool:
+        """Play or pause the loaded album at its current track; False when it has to be started again."""
+        if not self.player.tracks:
+            return False
+        if play:
+            if not self.player.resume():
+                return False
+        else:
+            self.player.pause()
+        self.state.playing = play
+        self.state.frame_ver += 1
+        return True
+
     def select_album(
         self, shelf: str, index: int, autoplay: bool = True, shelf_ver: int | None = None
     ) -> dict[str, Any]:
@@ -718,7 +738,12 @@ class PaperCrateController:
                 return self.get_state_dict()
             idx = index % len(items)
             album = items[idx]
-            selection = self._selection = _PendingSelection(autoplay)
+            # Browsing away and back re-selects the current album: keep its track and position.
+            kept = self._is_loaded_album_locked(album.id) and self._keep_loaded_album_locked(autoplay)
+            selection = self._selection = None if kept else _PendingSelection(autoplay)
+        if kept:
+            self._emit_state()
+            return self.get_state_dict()
 
         try:
             full_album, tracks = self.ncm.get_album(album.id, self._cookie)
@@ -873,18 +898,15 @@ class PaperCrateController:
                 target_index = int(raw_index) if raw_index is not None else self.state.album_index
                 if shelf_ver is not None and shelf_ver != self.state.shelf_ver:
                     return self.get_state_dict()
-                if (
-                    mode == "album_player"
-                    and target_index == self.state.album_index
-                    and self._loaded_album_id == self.state.album_id
-                    and self._loaded_album_id
-                ):
-                    if self.player.resume():
-                        with self._lock:
-                            self.state.playing = True
-                            self.state.frame_ver += 1
-                        self._emit_state()
-                        return self.get_state_dict()
+                with self._lock:
+                    resumed = (
+                        target_index == self.state.album_index
+                        and self._is_loaded_album_locked(self.state.album_id)
+                        and self._keep_loaded_album_locked(True)
+                    )
+                if resumed:
+                    self._emit_state()
+                    return self.get_state_dict()
                 if target_index == -1 and self.state.album_index == -1:
                     target_index = 0
                 return self.select_album("crate", target_index, autoplay=True, shelf_ver=shelf_ver)
@@ -918,11 +940,9 @@ class PaperCrateController:
                 return self.get_state_dict()
             with self._lock:
                 current = (
-                    self.state.mode == "album_player"
-                    and album_index == self.state.album_index
+                    album_index == self.state.album_index
                     and (shelf_ver is None or shelf_ver == self.state.shelf_ver)
-                    and bool(self._loaded_album_id)
-                    and self._loaded_album_id == self.state.album_id
+                    and self._is_loaded_album_locked(self.state.album_id)
                 )
             if current and self.player.play_track(track_index):
                 with self._lock:

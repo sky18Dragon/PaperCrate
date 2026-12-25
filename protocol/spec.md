@@ -107,7 +107,7 @@ Supported `action` values:
 - `"pause"` — explicit pause (Sticky and Read Pico: stable `LANDSCAPE`; never toggle)
 - `"next_track"` / `"prev_track"` — skip track inside active playback
 - `"play_track"` — jump to `track_index` (0-based int, required) of the album being played; sent by a portrait "Up Next" row tap. Ignored unless `album_index` (and `shelf_ver`, when sent) match the current state and the album is loaded in the local player.
-- `"select_album"` — commit `shelf` (`"crate"`) + `album_index` after 2-second dwell or tap. Optional boolean `"autoplay"` decides whether playback starts; Sticky and Read Pico always send it (`true` only in portrait). When omitted (older firmware), playback starts unless `posture == "portrait"`.
+- `"select_album"` — commit `shelf` (`"crate"`) + `album_index` after 2-second dwell or tap. Optional boolean `"autoplay"` decides whether playback starts; Sticky and Read Pico always send it (`true` only in portrait). When omitted (older firmware), playback starts unless `posture == "portrait"`. Re-selecting the album already loaded in the local player keeps its current track and position; only playing / paused changes.
 - `"switch_shelf"` — retained no-op compatibility action
 - `"heartbeat"` — periodic telemetry (`battery_pct`, `ext_pwr`, `posture`)
 

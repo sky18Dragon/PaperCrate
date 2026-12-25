@@ -114,6 +114,38 @@ def test_pause_while_album_is_loading_is_honoured(ctrl, commands, playing):
     assert ctrl.state.playing is playing and ctrl.player.playing is playing
 
 
+@pytest.mark.parametrize("autoplay", [False, True])
+def test_reselecting_loaded_album_keeps_its_track(ctrl, monkeypatch, autoplay):
+    ctrl.select_album("crate", 0)
+    ctrl.state.track_index = ctrl.player.track_index = 4
+    ctrl.state.track_title = "fifth"
+    ctrl.handle_command({"action": "pause"})
+    monkeypatch.setattr(ctrl.player, "start_album", lambda *_a, **_k: pytest.fail("album restarted"))
+    monkeypatch.setattr(ctrl.player, "stop", lambda: pytest.fail("progress discarded"))
+
+    st = ctrl.handle_command({"action": "select_album", "album_index": 0, "autoplay": autoplay})
+    assert (st["album_id"], st["track_index"], st["track_title"]) == ("A", 4, "fifth")
+    assert st["playing"] is autoplay and ctrl.player.playing is autoplay
+
+
+def test_reselecting_finished_album_starts_it_again(ctrl, monkeypatch):
+    ctrl.select_album("crate", 0)
+    ctrl.state.track_index, ctrl.state.playing = 4, False
+    monkeypatch.setattr(ctrl.player, "resume", lambda: False)
+    st = ctrl.handle_command({"action": "select_album", "album_index": 0, "autoplay": True})
+    assert st["track_index"] == 0 and st["playing"] is True
+
+
+def test_reselecting_loaded_album_cancels_selection_in_flight(ctrl):
+    ctrl.select_album("crate", 0)
+    ctrl.state.track_index = 4
+    worker = _select_in_background(ctrl, 1, "B")
+    ctrl.select_album("crate", 0, autoplay=False)
+    ctrl.ncm.gates["B"].set()
+    worker.join(5)
+    assert ctrl.state.album_id == "A" and ctrl.state.track_index == 4 and not ctrl.state.playing
+
+
 def test_logout_discards_selection_in_flight(ctrl):
     worker = _select_in_background(ctrl, 0, "A")
     ctrl.logout()
