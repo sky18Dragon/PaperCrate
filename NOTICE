@@ -1,0 +1,27 @@
+PaperCrate
+Copyright 2026 PaperCrate contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE), except for the
+third-party material listed here, which keeps its own license and terms.
+
+- firmware/ and firmware-read-pico/
+  Include adapted third-party code. See firmware/NOTICE,
+  firmware-read-pico/NOTICE, and the headers and LICENSE files next to
+  individual sources.
+
+- firmware-read-pico/devices/read-pico/targets/examples/epd_hello/components/epdiy/
+  Fork of https://github.com/vroland/epdiy, LGPL-3.0-or-later.
+
+- firmware-read-pico/devices/read-pico/targets/examples/epd_hello/components/e0470_epaper_waveform/e0470_epdw_pkg.c
+  Contains the EPDW waveform data package from the third-party Lumi firmware.
+  This data is NOT covered by PaperCrate's Apache-2.0 license. Confirm its
+  terms with the rights holder before redistributing it or using it
+  commercially.
+
+- Mac app
+  Bundled runtimes and libraries are listed in
+  mac-bridge/packaging/THIRD_PARTY_LICENSES.txt.
+
+Music, album artwork, and the names and trademarks of NetEase Cloud Music,
+Seeed Studio, MindReset, and others belong to their respective owners and are
+not licensed by this project.

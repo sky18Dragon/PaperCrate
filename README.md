@@ -343,7 +343,15 @@ PaperCrate/
 
 ---
 
+## License
+
+PaperCrate's own code is released under the [Apache License 2.0](LICENSE). You may use, modify, and redistribute it, including commercially, as long as you keep the license and copyright notices.
+
+Third-party material keeps its own terms, including the LGPL-3.0 `epdiy` driver and the Lumi waveform data in the Read Pico firmware, which Apache-2.0 does not cover. See [`NOTICE`](NOTICE) before redistributing.
+
+---
+
 ## Credits & Disclaimer
 
 - Built with open-source components including ESP-IDF, epdiy, FastAPI, Pillow, python-zeroconf, `@neteasecloudmusicapienhanced/api`, `media-control`, and community hardware drivers (full third-party notices in [`mac-bridge/packaging/THIRD_PARTY_LICENSES.txt`](mac-bridge/packaging/THIRD_PARTY_LICENSES.txt)).
-- **Disclaimer**: PaperCrate is an independent open-source community project and is not affiliated with or endorsed by NetEase Cloud Music, Seeed Studio, or MindReset. Intended for personal music enjoyment and educational use.
+- **Disclaimer**: PaperCrate is an independent open-source community project and is not affiliated with or endorsed by NetEase Cloud Music, Seeed Studio, or MindReset. Its license does not grant rights to NetEase Cloud Music services, music, or album artwork; commercial users must obtain any permissions they need.
