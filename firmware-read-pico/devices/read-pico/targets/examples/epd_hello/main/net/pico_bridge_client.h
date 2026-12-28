@@ -67,10 +67,17 @@ esp_err_t pico_bridge_play_track(const pico_wifi_cfg_t *cfg,
                                  bool ext_pwr,
                                  pico_bridge_state_t *out);
 
-/* Fetch 415,872-byte 4bpp frame for `read-pico-v1`. */
+/* X-Frame-Hash is 12 hex digits. */
+#define PICO_FRAME_HASH_CAP 16
+
+/* Fetch 415,872-byte 4bpp frame for `read-pico-v1`. On entry `hash` names the frame already on
+ * screen ("" = always download). When the bridge still serves that frame, `*unchanged` is set, the
+ * body is not downloaded and `dst` is untouched; otherwise `hash` receives the new frame's hash. */
 esp_err_t pico_bridge_fetch_current_gray16(const pico_wifi_cfg_t *cfg,
                                            bool landscape,
-                                           uint8_t *dst_415872);
+                                           uint8_t *dst_415872,
+                                           char hash[PICO_FRAME_HASH_CAP],
+                                           bool *unchanged);
 
 /* Fetch 103,968-byte 1bpp frame for `read-pico-v1` (backed by 4-slot PSRAM LRU cache). */
 esp_err_t pico_bridge_fetch_shelf_mono(const pico_wifi_cfg_t *cfg,

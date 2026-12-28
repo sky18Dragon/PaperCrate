@@ -132,6 +132,20 @@ static void test_battery_report_on_icon_level_only(void)
     assert(!pico_power_policy_should_report_battery(-1, false, false, 0, false));
 }
 
+static void test_wifi_low_latency_window(void)
+{
+    pico_power_policy_t p;
+    pico_power_policy_init(&p);
+    assert(pico_power_policy_wifi_low_latency(&p, false));
+    pico_power_policy_tick(&p, PICO_ACTIVE_WINDOW_MS - 1U, false);
+    assert(pico_power_policy_wifi_low_latency(&p, false));
+    pico_power_policy_tick(&p, 1U, false);
+    assert(!pico_power_policy_wifi_low_latency(&p, false));
+    assert(pico_power_policy_wifi_low_latency(&p, true));
+    pico_power_policy_mark_activity(&p);
+    assert(pico_power_policy_wifi_low_latency(&p, false));
+}
+
 int main(void)
 {
     test_active_window_and_intervals();
@@ -140,6 +154,7 @@ int main(void)
     test_auto_sleep_gating();
     test_stable_landscape_shelf_reaches_auto_sleep();
     test_battery_report_on_icon_level_only();
-    printf("PASS: test_pico_power_policy (6 suites)\n");
+    test_wifi_low_latency_window();
+    printf("PASS: test_pico_power_policy (7 suites)\n");
     return 0;
 }

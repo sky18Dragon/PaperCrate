@@ -310,6 +310,9 @@ pico_wake_reason_t pico_power_enter_light_sleep(read_pico_handle_t *hw, bool ena
         read_pico_clear_ioe_int();
         esp_err_t sleep_err = ESP_ERR_SLEEP_REJECT;
         if (gpio_get_level((gpio_num_t)READ_PICO_IOE_INT_GPIO) != 0) {
+            /* esp_pm auto light sleep leaves its timer wake source armed (0 us after esp_pm_configure()),
+             * which makes a manual sleep fail as "too short" or end early. It re-arms the timer itself. */
+            (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
             sleep_err = esp_light_sleep_start();
         }
         if (sleep_err != ESP_OK && sleep_err != ESP_ERR_SLEEP_REJECT) {
@@ -351,9 +354,9 @@ pico_wake_reason_t pico_power_enter_light_sleep(read_pico_handle_t *hw, bool ena
     } else if (pickup_armed && hw->sensor) {
         (void)sc7a20h_power_down(hw->sensor);
     }
-    if (hw->pmu_ready) {
-        read_pico_pmu_drain_events();
-    }
+    /* KEY_DOWN already woke us; the KEY_SHORT of the same press only arrives on release. Drain until the
+     * key is up, or the main loop would take it as a new sleep request. A hold past 1.5 s is KEY_LONG. */
+    wait_key_release_idle(2000);
 
     s_ioe_irq_pending = false;
     (void)ioe_irq_attach();

@@ -131,7 +131,7 @@ static void reset_touch_state(void)
 static void emit_at(pico_input_event_t type, int x, int y)
 {
     if (type == PICO_INPUT_NONE) return;
-    pico_input_evt_t evt = {type, (int16_t)x, (int16_t)y};
+    pico_input_evt_t evt = {type, (int16_t)x, (int16_t)y, esp_timer_get_time()};
     if (xQueueSend(s_evt_queue, &evt, 0) != pdTRUE) {
         ESP_LOGD(TAG, "Input event queue full; dropping event %d", (int)type);
     }
@@ -321,7 +321,7 @@ pico_input_evt_t pico_input_poll(bool landscape, bool landscape_flip_180)
 {
     s_landscape = landscape;
     s_flip_180 = landscape_flip_180;
-    pico_input_evt_t evt = {PICO_INPUT_NONE, 0, 0};
+    pico_input_evt_t evt = {PICO_INPUT_NONE, 0, 0, 0};
     if (s_evt_queue) {
         xQueueReceive(s_evt_queue, &evt, 0);
     }

@@ -57,6 +57,9 @@ uint32_t pico_power_policy_health_interval_ms(const pico_power_policy_t *p,
                                               posture_t posture,
                                               bool offline_or_incompat,
                                               int offline_misses);
+/* Modem sleep adds 100-600 ms per round trip: keep the radio awake on external power and
+ * for PICO_ACTIVE_WINDOW_MS after the last interaction. */
+bool pico_power_policy_wifi_low_latency(const pico_power_policy_t *p, bool ext_power);
 bool pico_power_policy_should_auto_sleep(const pico_power_policy_t *p,
                                          posture_t posture,
                                          bool ext_power,

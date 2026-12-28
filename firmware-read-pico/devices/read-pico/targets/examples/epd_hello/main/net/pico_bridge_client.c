@@ -28,6 +28,7 @@ typedef struct {
 typedef struct {
     bool saw_profile_hdr;
     bool profile_match;
+    char hash[PICO_FRAME_HASH_CAP];
 } frame_hdr_check_t;
 
 static pico_mono_cache_slot_t s_cache[PICO_MONO_CACHE_SLOTS];
@@ -106,6 +107,9 @@ static esp_err_t frame_http_event_handler(esp_http_client_event_t *evt)
         if (strcasecmp(evt->header_key, "X-Display-Profile") == 0) {
             s_active_hdr_ctx->saw_profile_hdr = true;
             s_active_hdr_ctx->profile_match = (strcmp(evt->header_value, PICO_DISPLAY_PROFILE) == 0);
+        } else if (strcasecmp(evt->header_key, "X-Frame-Hash") == 0 &&
+                   strlen(evt->header_value) < sizeof(s_active_hdr_ctx->hash)) {
+            strcpy(s_active_hdr_ctx->hash, evt->header_value);
         }
     }
     return ESP_OK;
@@ -127,6 +131,7 @@ static esp_err_t ensure_http_client(const pico_wifi_cfg_t *cfg, const char *path
         esp_http_client_config_t hcfg = {
             .url = url,
             .timeout_ms = timeout_ms,
+            .buffer_size = 4096, /* default 512 B means ~800 socket reads per gray16 frame */
             .method = post_body ? HTTP_METHOD_POST : HTTP_METHOD_GET,
             .keep_alive_enable = true,
             .keep_alive_idle = 15,
@@ -219,7 +224,8 @@ static esp_err_t http_request_json(const pico_wifi_cfg_t *cfg, const char *path,
 }
 
 static esp_err_t http_fetch_binary(const pico_wifi_cfg_t *cfg, const char *path,
-                                     uint8_t *dst_buf, size_t expected_bytes)
+                                     uint8_t *dst_buf, size_t expected_bytes,
+                                     char *hash, bool *unchanged)
 {
     for (int attempt = 0; attempt < 2; attempt++) {
         frame_hdr_check_t hdr_ctx = {0};
@@ -252,6 +258,13 @@ static esp_err_t http_fetch_binary(const pico_wifi_cfg_t *cfg, const char *path,
                     return ESP_ERR_INVALID_SIZE;
                 }
 
+                if (hash && hash[0] != '\0' && strcmp(hash, hdr_ctx.hash) == 0) {
+                    /* Reconnecting is far cheaper than draining a 416 KB body we already show. */
+                    pico_bridge_client_deinit();
+                    *unchanged = true;
+                    return ESP_OK;
+                }
+
                 size_t total = 0;
                 while (total < expected_bytes) {
                     int r = esp_http_client_read(s_client, (char *)(dst_buf + total), (int)(expected_bytes - total));
@@ -265,6 +278,7 @@ static esp_err_t http_fetch_binary(const pico_wifi_cfg_t *cfg, const char *path,
                 if (err == ESP_OK && total == expected_bytes) {
                     drain_remaining(s_client);
                     s_active_hdr_ctx = NULL;
+                    if (hash) strcpy(hash, hdr_ctx.hash);
                     return ESP_OK;
                 }
                 if (err == ESP_OK) {
@@ -394,12 +408,15 @@ esp_err_t pico_bridge_play_track(const pico_wifi_cfg_t *cfg,
 
 esp_err_t pico_bridge_fetch_current_gray16(const pico_wifi_cfg_t *cfg,
                                            bool landscape,
-                                           uint8_t *dst_415872)
+                                           uint8_t *dst_415872,
+                                           char hash[PICO_FRAME_HASH_CAP],
+                                           bool *unchanged)
 {
+    *unchanged = false;
     char path[128];
     snprintf(path, sizeof(path), "/api/frame/current?profile=%s&fmt=gray16&orient=%s",
              PICO_DISPLAY_PROFILE, landscape ? "landscape" : "portrait");
-    return http_fetch_binary(cfg, path, dst_415872, BSP_EPD_GRAY16_FRAME_BYTES);
+    return http_fetch_binary(cfg, path, dst_415872, BSP_EPD_GRAY16_FRAME_BYTES, hash, unchanged);
 }
 
 esp_err_t pico_bridge_fetch_shelf_mono(const pico_wifi_cfg_t *cfg,
@@ -427,7 +444,7 @@ esp_err_t pico_bridge_fetch_shelf_mono(const pico_wifi_cfg_t *cfg,
     char path[192];
     snprintf(path, sizeof(path), "/api/shelf/%s/%d/frame?profile=%s&fmt=mono&orient=%s%s",
              sh, album_index, PICO_DISPLAY_PROFILE, landscape ? "landscape" : "portrait", revision);
-    esp_err_t err = http_fetch_binary(cfg, path, dst_103968, BSP_EPD_MONO_FRAME_BYTES);
+    esp_err_t err = http_fetch_binary(cfg, path, dst_103968, BSP_EPD_MONO_FRAME_BYTES, NULL, NULL);
     if (err != ESP_OK) return err;
 
     int victim = 0;

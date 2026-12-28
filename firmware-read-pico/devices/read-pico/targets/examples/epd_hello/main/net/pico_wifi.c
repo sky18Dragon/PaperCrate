@@ -41,6 +41,7 @@ static esp_timer_handle_t s_reconnect_timer;
 static volatile bool s_sta_connecting; /* initial bounded attempt inside connect() */
 static volatile bool s_sta_maintain;   /* keep the link alive with backoff afterwards */
 static volatile bool s_connected;
+static int s_low_latency = -1; /* applied power-save choice; -1 = unknown */
 static char s_ip_str[20] = "0.0.0.0";
 
 static char s_scan_cache_json[SCAN_JSON_CAP] = "[]";
@@ -285,14 +286,19 @@ esp_err_t pico_wifi_clear_config(void)
     return err;
 }
 
-void pico_wifi_set_power_save(bool ext_power)
+void pico_wifi_set_low_latency(bool enable)
 {
-    if (!s_stack_ready) return;
-    esp_wifi_set_ps(ext_power ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
-    ESP_LOGI(TAG, "Wi-Fi PS -> %s (ext_power=%d)", ext_power ? "NONE" : "MAX_MODEM", ext_power);
+    if (!s_stack_ready || s_low_latency == (int)enable) return;
+    esp_err_t err = esp_wifi_set_ps(enable ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi PS change failed: %s", esp_err_to_name(err));
+        return;
+    }
+    s_low_latency = (int)enable;
+    ESP_LOGI(TAG, "Wi-Fi PS -> %s", enable ? "NONE" : "MAX_MODEM");
 }
 
-esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power)
+esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg)
 {
     if (!cfg || !cfg->valid) return ESP_ERR_INVALID_ARG;
     ESP_ERROR_CHECK(ensure_wifi_stack());
@@ -317,7 +323,8 @@ esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    pico_wifi_set_power_save(ext_power);
+    s_low_latency = -1; /* the restart above may have reset it */
+    pico_wifi_set_low_latency(true);
 
     EventBits_t bits = xEventGroupWaitBits(
         s_evt_grp,

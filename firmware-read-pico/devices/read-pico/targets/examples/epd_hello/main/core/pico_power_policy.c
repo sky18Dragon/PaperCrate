@@ -90,6 +90,11 @@ uint32_t pico_power_policy_health_interval_ms(const pico_power_policy_t *p,
     return PICO_HEALTH_POLL_SHELF_MS;
 }
 
+bool pico_power_policy_wifi_low_latency(const pico_power_policy_t *p, bool ext_power)
+{
+    return ext_power || !p || p->idle_ms < PICO_ACTIVE_WINDOW_MS;
+}
+
 bool pico_power_policy_should_auto_sleep(const pico_power_policy_t *p,
                                          posture_t posture,
                                          bool ext_power,

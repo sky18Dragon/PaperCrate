@@ -27,6 +27,7 @@ typedef struct {
     pico_input_event_t type;
     int16_t x; /* touch-down point for PICO_INPUT_TAP, raw CST836U frame (= 684x1216 portrait UI) */
     int16_t y;
+    int64_t t_us; /* esp_timer time the gesture was recognised */
 } pico_input_evt_t;
 
 /* Sample CST836U at boot (~150 ms) to check if bezel KEY2 is held. */
