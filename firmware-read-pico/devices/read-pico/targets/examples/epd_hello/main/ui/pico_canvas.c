@@ -16,6 +16,7 @@ static uint8_t *s_last_album;
 static bool s_has_last_album;
 static bool s_last_album_landscape;
 static bool s_last_album_flip_180;
+static bool s_bridge_frame_on_screen;
 static bool s_rails_on;
 static bool s_flip_180;
 static int64_t s_last_present_ms;
@@ -288,8 +289,14 @@ static void mark_presented(esp_err_t err)
     }
 }
 
+bool pico_canvas_bridge_frame_on_screen(void)
+{
+    return s_bridge_frame_on_screen;
+}
+
 esp_err_t pico_canvas_present_gray16(bool full_gc16)
 {
+    s_bridge_frame_on_screen = false;
     esp_err_t err = bsp_epd_update_gray16(s_canvas, full_gc16);
     mark_presented(err);
     return err;
@@ -298,6 +305,7 @@ esp_err_t pico_canvas_present_gray16(bool full_gc16)
 esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool landscape, bool full_gc16)
 {
     if (!gray16_415872) return ESP_ERR_INVALID_ARG;
+    s_bridge_frame_on_screen = false;
     memcpy(s_canvas, gray16_415872, BSP_EPD_GRAY16_FRAME_BYTES);
     if (s_flip_180) {
         pico_gray16_rotate_180(s_canvas, BSP_EPD_GRAY16_FRAME_BYTES);
@@ -308,6 +316,7 @@ esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool landsca
         s_last_album_landscape = landscape;
         s_last_album_flip_180 = s_flip_180;
         s_has_last_album = true;
+        s_bridge_frame_on_screen = true;
     }
     mark_presented(err);
     return err;
@@ -316,6 +325,7 @@ esp_err_t pico_canvas_blit_raw_gray16(const uint8_t *gray16_415872, bool landsca
 esp_err_t pico_canvas_blit_raw_mono(const uint8_t *mono_103968, bool full_refresh)
 {
     if (!mono_103968) return ESP_ERR_INVALID_ARG;
+    s_bridge_frame_on_screen = false;
     esp_err_t err = bsp_epd_update_mono(mono_103968, full_refresh);
     mark_presented(err);
     return err;

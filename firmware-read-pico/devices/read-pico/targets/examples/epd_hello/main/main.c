@@ -57,6 +57,15 @@ static void note_battery_reported(int *reported_pct, bool *reported_ext, const p
     *reported_ext = batt->ext_power;
 }
 
+/* Gesture (or loop start) -> bridge command -> frame download -> panel refresh done. */
+static void log_frame_timing(const char *fmt, int64_t begin_us, int64_t fetch_us, int64_t draw_us)
+{
+    int64_t end_us = esp_timer_get_time();
+    ESP_LOGI(TAG, "Timing %s: cmd=%dms fetch=%dms draw=%dms total=%dms", fmt,
+             (int)((fetch_us - begin_us) / 1000), (int)((draw_us - fetch_us) / 1000),
+             (int)((end_us - draw_us) / 1000), (int)((end_us - begin_us) / 1000));
+}
+
 /* Shelf (landscape) cues the album; the play posture (portrait) starts it right away. */
 static esp_err_t select_album_for_posture(const pico_wifi_cfg_t *cfg, int album_index, posture_t posture,
                                           const pico_battery_t *batt, pico_bridge_state_t *st)
@@ -107,7 +116,7 @@ static void enter_setup_portal(bool landscape, const pico_wifi_cfg_t *existing)
     pico_wifi_start_portal(existing);
 }
 
-static void connect_wifi(bool landscape, const pico_wifi_cfg_t *cfg, bool ext_power, bool portal_on_fail,
+static void connect_wifi(bool landscape, const pico_wifi_cfg_t *cfg, bool portal_on_fail,
                          char *ip_buf, size_t ip_cap)
 {
     char line1[96];
@@ -117,7 +126,7 @@ static void connect_wifi(bool landscape, const pico_wifi_cfg_t *cfg, bool ext_po
     pico_canvas_render_status(landscape, "CONNECTING WIFI...", line1, line2);
     pico_canvas_present_gray16(true);
 
-    if (pico_wifi_connect(cfg, ext_power) != ESP_OK) {
+    if (pico_wifi_connect(cfg) != ESP_OK) {
         if (portal_on_fail) {
             ESP_LOGW(TAG, "Wi-Fi connection failed; falling back to SoftAP portal");
             enter_setup_portal(landscape, cfg);
@@ -208,7 +217,7 @@ void app_main(void)
     }
 
     char ip_str[20] = {0};
-    connect_wifi(landscape, &wifi_cfg, batt.ext_power, true, ip_str, sizeof(ip_str));
+    connect_wifi(landscape, &wifi_cfg, true, ip_str, sizeof(ip_str));
     ESP_LOGI(TAG, "Connected IP=%s, bridge=%s:%u", ip_str, wifi_cfg.host, wifi_cfg.port);
     log_heap_telemetry("post_wifi");
 
@@ -219,6 +228,7 @@ void app_main(void)
     int last_reported_batt_pct = -1;
     bool last_reported_ext_pwr = batt.ext_power;
     int last_frame_ver = -1;
+    char shown_hash[PICO_FRAME_HASH_CAP] = {0};
     int offline_misses = 0;
     bool shown_offline = false;
     bool shown_incompatible = false;
@@ -255,7 +265,7 @@ void app_main(void)
             (void)pico_power_read_battery(hw, &batt);
             pico_power_set_ext_power(batt.ext_power);
             /* These credentials worked before sleep: treat a failure as an outage, not a setup problem. */
-            connect_wifi(landscape, &wifi_cfg, batt.ext_power, false, ip_str, sizeof(ip_str));
+            connect_wifi(landscape, &wifi_cfg, false, ip_str, sizeof(ip_str));
             last_frame_ver = -1;
             offline_misses = 0;
             shown_offline = false;
@@ -341,7 +351,7 @@ void app_main(void)
         }
 
         /* 2. Touch swipe / tap & bezel KEY1/KEY2/KEY3 */
-        pico_input_evt_t in = {PICO_INPUT_NONE, 0, 0};
+        pico_input_evt_t in = {PICO_INPUT_NONE, 0, 0, 0};
         if (hw && hw->touch_ready) {
             in = pico_input_poll(landscape, landscape_flip_180);
         }
@@ -350,6 +360,7 @@ void app_main(void)
         if (ie != PICO_INPUT_NONE || pico_input_is_active()) {
             pico_power_policy_mark_activity(&pwr_policy);
         }
+        pico_wifi_set_low_latency(pico_power_policy_wifi_low_latency(&pwr_policy, batt.ext_power));
 
         /* Swipe left / KEY3 = forward (+1), swipe right / KEY1 = back (-1). */
         int step = (ie == PICO_INPUT_SWIPE_LEFT || ie == PICO_INPUT_KEY3_SHORT) ? 1
@@ -488,8 +499,11 @@ void app_main(void)
         }
 
         /* 5. Execute chosen EPD update */
+        int64_t t_begin = (ie != PICO_INPUT_NONE) ? in.t_us : now_ms * 1000;
+        int64_t t_fetch = esp_timer_get_time();
         if (refresh_fast_browse && bstate.compatible) {
             esp_err_t preview_err = pico_bridge_fetch_shelf_mono(&wifi_cfg, "crate", browse_idx, landscape, rx_mono);
+            int64_t t_draw = esp_timer_get_time();
             if (preview_err == ESP_OK) {
                 if (landscape && landscape_flip_180) {
                     pico_mono_rotate_180(rx_mono, BSP_EPD_MONO_FRAME_BYTES);
@@ -498,6 +512,7 @@ void app_main(void)
             }
             if (preview_err == ESP_OK) {
                 preview_visible_us = esp_timer_get_time();
+                log_frame_timing("mono", t_begin, t_fetch, t_draw);
             } else {
                 pending_confirm = false;
                 retry_gray16 = true;
@@ -505,8 +520,14 @@ void app_main(void)
             }
         } else if (refresh_gray16 && bstate.compatible) {
             bool full_refresh = force_gc16 || retry_full_refresh || !had_first_frame;
-            esp_err_t frame_err = pico_bridge_fetch_current_gray16(&wifi_cfg, landscape, rx_gray16);
-            if (frame_err == ESP_OK) {
+            if (full_refresh || !pico_canvas_bridge_frame_on_screen()) {
+                shown_hash[0] = '\0';
+            }
+            bool unchanged = false;
+            esp_err_t frame_err = pico_bridge_fetch_current_gray16(&wifi_cfg, landscape, rx_gray16,
+                                                                   shown_hash, &unchanged);
+            int64_t t_draw = esp_timer_get_time();
+            if (frame_err == ESP_OK && !unchanged) {
                 frame_err = pico_canvas_blit_raw_gray16(rx_gray16, landscape, full_refresh);
             }
             retry_gray16 = frame_err != ESP_OK;
@@ -514,6 +535,7 @@ void app_main(void)
             if (frame_err == ESP_OK) {
                 last_frame_ver = bstate.frame_ver;
                 had_first_frame = true;
+                log_frame_timing(unchanged ? "unchanged" : "gray16", t_begin, t_fetch, t_draw);
             }
         }
 
@@ -528,7 +550,6 @@ void app_main(void)
             (void)pico_power_read_battery(hw, &batt);
             pico_power_set_ext_power(batt.ext_power);
             if (batt.ext_power != prev_ext) {
-                pico_wifi_set_power_save(batt.ext_power);
                 pico_power_policy_mark_activity(&pwr_policy);
             }
             /* Report only icon-level / charger changes; the bridge bumps frame_ver and the
@@ -561,7 +582,7 @@ void app_main(void)
 
             (void)pico_power_read_battery(hw, &batt);
             pico_power_set_ext_power(batt.ext_power);
-            if (pico_wifi_connect(&wifi_cfg, batt.ext_power) == ESP_OK) {
+            if (pico_wifi_connect(&wifi_cfg) == ESP_OK) {
                 pico_wifi_get_ip(ip_str, sizeof(ip_str));
             }
             offline_misses = 0;

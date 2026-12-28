@@ -24,10 +24,11 @@ esp_err_t pico_wifi_save_config(const pico_wifi_cfg_t *cfg);
 esp_err_t pico_wifi_clear_config(void);
 
 /* Blocks up to 15 s for the first IP. Whatever it returns, the link is then kept alive in the
- * background with backoff until pico_wifi_stop() or pico_wifi_start_portal(). */
-esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg, bool ext_power);
+ * background with backoff until pico_wifi_stop() or pico_wifi_start_portal(). Starts in low-latency mode. */
+esp_err_t pico_wifi_connect(const pico_wifi_cfg_t *cfg);
 void pico_wifi_stop(void);
-void pico_wifi_set_power_save(bool ext_power);
+/* true: radio always on (fast round trips); false: WIFI_PS_MAX_MODEM. No-op when unchanged. */
+void pico_wifi_set_low_latency(bool enable);
 bool pico_wifi_is_connected(void);
 void pico_wifi_get_ip(char *buf, size_t len);
 
