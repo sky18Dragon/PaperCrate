@@ -116,8 +116,8 @@ Rendered directly by PaperCrate's e-ink pipeline at native device resolution and
    > **First-launch note**: If you use a community/self-built `.dmg` that is ad-hoc signed without Apple notarization, macOS Gatekeeper may block the first launch. Go to **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/PaperCrate.app`.
 4. Click the menu bar icon:
    - Choose **NetEase QR Sign-In** and scan with the NetEase Cloud Music mobile app to sync your personal record shelf.
-   - Click **Copy Address** to copy your Mac's LAN IP (e.g. `192.168.1.10`, default port `8787`) for device setup.
-   - Click **Open Personal Shelf** (`http://127.0.0.1:8787`) anytime for live e-ink previews.
+   - The top of the panel shows your Mac's address (e.g. `http://192.168.1.10:8787`). You will need the IP part in Step 3.
+   - Click **Open Console** (`http://127.0.0.1:8787`) anytime for live e-ink previews.
 
 ### Step 2: Flash Prebuilt Firmware to Your Device
 
@@ -148,8 +148,23 @@ Connect the device via USB-C and flash using either option:
      - **reTerminal Sticky**: Hold `UP` at boot, or hold **`UP + DOWN` for 2 s** anytime.
      - **Read Pico**: Hold bezel **`KEY2`** at boot, or hold **`KEY2` for 1.5 s** anytime.
 2. Join the **`PaperCrate-Setup`** Wi-Fi hotspot from your phone or Mac and open **`http://192.168.4.1`**.
-3. Select or enter your **2.4 GHz Wi-Fi** SSID & password and the **Mac LAN IP** from Step 1 (port `8787`), then save.
+3. Select or enter your **2.4 GHz Wi-Fi** SSID & password and your **Mac's LAN IP** in the "Mac Bridge 局域网 IP" field (keep port `8787`), then save.
+   - **Where to find the IP**: Click the PaperCrate icon in the Mac menu bar. The address is in the red box below. Enter only the IP, without `http://` or `:8787`. In this example that is `192.168.11.153`; use the one shown on your own Mac.
+
+   <img src="docs/assets/guide-mac-address.jpg" alt="PaperCrate menu bar panel with the Mac address in a red box" width="360" />
+
 4. Once rebooted, your frame connects automatically and renders your first record — lay it horizontally to browse, stand it up to play!
+
+### Step 4: Add Albums to Your Shelf
+
+The shelf shows the albums saved in your NetEase Cloud Music account, listed in the mobile app under **我的 → 收藏 → 专辑** (Me → Saved → Albums). It shows up to 30 albums. Liking a single song does not add its album.
+
+| 1. Go from a song to its album | 2. Save the album |
+| :---: | :---: |
+| <img src="docs/assets/guide-song-to-album.jpg" alt="NetEase Cloud Music player with the More button circled" width="300" /> | <img src="docs/assets/guide-save-album.jpg" alt="NetEase Cloud Music album page with the save button circled" width="300" /> |
+| On the player screen, tap **⋯** at the bottom right, then **专辑** (Album) | On the album page, tap the save button below the cover. A **✓** means it is saved |
+
+After saving a new album, click the PaperCrate menu bar icon on your Mac, open **Settings… → Playback**, and click **Refresh Shelf**.
 
 ---
 
@@ -199,7 +214,7 @@ ESP32-S3 only supports **2.4 GHz Wi-Fi** (not 5 GHz-only SSIDs). If your router 
 
 - Confirm `PaperCrate.app` is running in your macOS menu bar (**Running**).
 - Ensure your Mac and e-ink frame are on the **same local network** with router AP/client isolation disabled.
-- If your Mac's LAN IP changed after reconnecting to Wi-Fi, click **Copy Address** in the menu bar and update the IP via the device's Wi-Fi setup portal (assigning a DHCP reservation for your Mac avoids future IP changes).
+- If your Mac's LAN IP changed after reconnecting to Wi-Fi, check the address shown in the PaperCrate menu bar panel and update the IP via the device's Wi-Fi setup portal (assigning a DHCP reservation for your Mac avoids future IP changes).
 - Check macOS **System Settings → Network → Firewall** to ensure incoming local connections on port `8787` are allowed.
 </details>
 
